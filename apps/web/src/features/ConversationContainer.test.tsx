@@ -5,6 +5,7 @@ import { ClientError } from "../api/client";
 import { es } from "../i18n/es";
 import {
   CONVERSATION,
+  OTHER_CONVERSATION,
   PROPOSAL_A,
   PROPOSAL_B,
   assistantText,
@@ -472,5 +473,45 @@ describe("model text never becomes markup (S10.2)", () => {
     const bad = { ...assistantText(1), data: { text: { html: "<b>" } } };
     await say(fake, envelope({ events: [bad as never, assistantText(2, "sigue")], seq: 2 }));
     expect(screen.getByText("sigue")).toBeTruthy();
+  });
+});
+
+describe("after the press cap of a demo conversation is spent (S3.8)", () => {
+  it("disables Dale but leaves the cancel button and the composer", async () => {
+    const fake = await withProposalShown();
+    fireEvent.click(dale());
+    await fake.release(failure("rate_limited", { seq: 2, pending_proposal_id: PROPOSAL_A }));
+    expect(dale()).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: es.cancel.label })).toHaveProperty("disabled", false);
+    expect(screen.getByLabelText(es.composer.label)).toHaveProperty("disabled", false);
+  });
+});
+
+describe("after the turn cap of a demo conversation is spent (S3.8)", () => {
+  async function turnLimited() {
+    const fake = await withProposalShown();
+    fireEvent.change(screen.getByLabelText(es.composer.label), { target: { value: "otra cosa" } });
+    fireEvent.click(screen.getByRole("button", { name: es.composer.send }));
+    await fake.release(failure("rate_limited", { seq: 2, pending_proposal_id: PROPOSAL_A }));
+    return fake;
+  }
+
+  it("disables the composer but leaves Dale and cancel", async () => {
+    await turnLimited();
+    fireEvent.change(screen.getByLabelText(es.composer.label), { target: { value: "más" } });
+    expect(screen.getByRole("button", { name: es.composer.send })).toHaveProperty("disabled", true);
+    expect(dale()).toHaveProperty("disabled", false);
+    expect(screen.getByRole("button", { name: es.cancel.label })).toHaveProperty("disabled", false);
+  });
+
+  it("offers a new conversation, which frees the composer", async () => {
+    const fake = await turnLimited();
+    fireEvent.click(screen.getByRole("button", { name: es.newConversation }));
+    await fake.release(envelope({ conversation_id: OTHER_CONVERSATION }));
+    fireEvent.change(screen.getByLabelText(es.composer.label), { target: { value: "hola" } });
+    expect(screen.getByRole("button", { name: es.composer.send })).toHaveProperty(
+      "disabled",
+      false,
+    );
   });
 });

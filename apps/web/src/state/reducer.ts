@@ -63,6 +63,24 @@ export interface PageError {
   message: string | null;
 }
 
+/**
+ * The codes that stop the page from going on as it was (W19): each derives its own `blocked`
+ * state, and the view shows each in its own Spanish text. A record of the contract's codes: one
+ * the contract lacks fails the typecheck here.
+ */
+export const BLOCKED_CODES = [
+  "demo_paused",
+  "demo_busy",
+  "rate_limited",
+  "demo_reset",
+  "notice_not_accepted",
+  "turn_deadline_exceeded",
+] as const satisfies readonly ErrorCodeName[];
+export type BlockedCode = (typeof BLOCKED_CODES)[number];
+
+const isBlockedCode = (code: string): code is BlockedCode =>
+  (BLOCKED_CODES as readonly string[]).includes(code);
+
 /** What the page knows of a demo host: its notice, and whether this customer accepted it. */
 export interface DemoState {
   notice: DemoInfo;
@@ -86,6 +104,19 @@ export interface ConversationState {
   conversationGone: boolean;
   /** Null in local mode (v0.2) and until `GET /v1/contract` has said otherwise. */
   demo: DemoState | null;
+  /** The demo code the last answer carried, or null: it ends when the next request starts. */
+  blocked: BlockedCode | null;
+  /**
+   * The host answered a press `rate_limited`: the press cap of this conversation is spent, so no
+   * press can pass until a create replaces it. Unlike `blocked`, it outlives the next request.
+   */
+  pressesBlocked: boolean;
+  /**
+   * The host answered a turn `rate_limited`: the turn cap of this conversation is spent, so no
+   * message can pass until a create replaces it. Like `pressesBlocked`, it outlives the next
+   * request; a press and a cancel are not turns and stay as they were.
+   */
+  turnsBlocked: boolean;
 }
 
 export const initialState: ConversationState = {
@@ -101,6 +132,9 @@ export const initialState: ConversationState = {
   cancelledProposalIds: [],
   conversationGone: false,
   demo: null,
+  blocked: null,
+  pressesBlocked: false,
+  turnsBlocked: false,
 };
 
 export type Action =
@@ -134,12 +168,11 @@ export function proposalStatus(
 }
 
 /**
- * The Dale button rule: a press is possible only for a summary the page actually rendered whose
- * id is the host's pending id, with nothing in flight. A lost or failed response never enables a
- * press (B66), and a replayed body can never change this (it carries no event the page has not
- * seen and its pending id is applied only when current).
+ * Whether a proposal is on the table: a summary the page actually rendered whose id is the host's
+ * pending id, with nothing in flight. Cancelling needs this and nothing else; a press needs more
+ * (`canPressDale`).
  */
-export function canPressDale(state: ConversationState): boolean {
+export function proposalReachable(state: ConversationState): boolean {
   const pending = state.pendingProposalId;
   return (
     pending !== null &&
@@ -154,13 +187,31 @@ export function canPressDale(state: ConversationState): boolean {
   );
 }
 
+/**
+ * The Dale button rule: a press is possible only for a proposal that is on the table
+ * (`proposalReachable`) while the press cap of the conversation is not spent. A lost or failed
+ * response never enables a press (B66), and a replayed body can never change this (it carries no
+ * event the page has not seen and its pending id is applied only when current).
+ */
+export function canPressDale(state: ConversationState): boolean {
+  return proposalReachable(state) && !state.pressesBlocked;
+}
+
+/**
+ * Whether a message can go to the conversation: it is not retired and its turn cap is not spent.
+ * The host counts every turn (P.2), so a later one would meet a certain 429.
+ */
+export function canSendTurn(state: ConversationState): boolean {
+  return !state.conversationGone && !state.turnsBlocked;
+}
+
 function canStart(state: ConversationState, action: Extract<Action, { type: "request_started" }>) {
   if (state.inFlight !== "none") return false;
   switch (action.kind) {
     case "create":
       return true;
     case "message":
-      return state.conversationId !== null && !state.conversationGone;
+      return state.conversationId !== null && canSendTurn(state);
     case "press":
       return canPressDale(state);
     case "cancel":
@@ -170,7 +221,7 @@ function canStart(state: ConversationState, action: Extract<Action, { type: "req
 
 function start(state: ConversationState, action: Extract<Action, { type: "request_started" }>) {
   if (!canStart(state, action)) return state;
-  const next = { ...state, inFlight: action.kind, error: null };
+  const next = { ...state, inFlight: action.kind, error: null, blocked: null };
   if (action.kind !== "message") return next;
   const line: CustomerLine = { kind: "customer", id: state.customerLines, text: action.text };
   return { ...next, chat: [...state.chat, line], customerLines: state.customerLines + 1 };
@@ -310,6 +361,8 @@ const usable = (event: unknown, state: ConversationState): event is WebEvent =>
 
 function receive(state: ConversationState, envelope: ResponseEnvelope): ConversationState {
   const cancelling = state.inFlight === "cancel" ? state.pendingProposalId : null;
+  const pressing = state.inFlight === "press";
+  const talking = state.inFlight === "message";
   const named = envelope.conversation_id;
   const other = named !== null && state.conversationId !== null && named !== state.conversationId;
   if (other && state.inFlight !== "create") {
@@ -320,11 +373,13 @@ function receive(state: ConversationState, envelope: ResponseEnvelope): Conversa
   // A create answers with a new conversation, which replaces the one the page had; what the
   // page knows of the host (its notice) is not part of a conversation and stays.
   const from = other ? { ...initialState, demo: state.demo } : state;
+  const error = shownError(envelope.error);
   let next: ConversationState = {
     ...from,
     conversationId: from.conversationId ?? named,
     inFlight: "none",
-    error: shownError(envelope.error),
+    error,
+    blocked: error !== null && isBlockedCode(error.code) ? error.code : null,
   };
   for (const event of envelope.events as unknown[]) {
     if (usable(event, next)) {
@@ -334,9 +389,19 @@ function receive(state: ConversationState, envelope: ResponseEnvelope): Conversa
   if (named !== null && envelope.seq >= next.lastSeq) {
     next = { ...next, pendingProposalId: envelope.pending_proposal_id };
   }
-  if (next.error?.code === "conversation_not_found") {
-    // A gone conversation has nothing to press and takes nothing more until a create replaces it.
+  if (next.error?.code === "conversation_not_found" || next.blocked === "demo_reset") {
+    // A gone conversation (or one the nightly reset ended) has nothing to press and takes nothing
+    // more until a create replaces it: the page offers a new one (S19.2).
     next = { ...next, pendingProposalId: null, conversationGone: true };
+  }
+  if (pressing && next.blocked === "rate_limited") {
+    next = { ...next, pressesBlocked: true };
+  }
+  if (talking && next.blocked === "rate_limited") {
+    next = { ...next, turnsBlocked: true };
+  }
+  if (next.blocked === "notice_not_accepted" && next.demo !== null) {
+    next = { ...next, demo: { ...next.demo, noticeAccepted: false } };
   }
   if (
     cancelling !== null &&
@@ -375,6 +440,7 @@ export function reducer(state: ConversationState, action: Action): ConversationS
       return {
         ...state,
         inFlight: "none",
+        blocked: null,
         error: {
           code: action.failure === "network" ? "network_error" : "malformed_response",
           message: null,

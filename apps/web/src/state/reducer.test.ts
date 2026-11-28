@@ -23,10 +23,13 @@ import {
 } from "../test/factories";
 import { sampleEvent } from "../test/samples";
 import {
+  BLOCKED_CODES,
   SURFACE,
   canPressDale,
+  canSendTurn,
   initialState,
   nameFinder,
+  proposalReachable,
   proposalStatus,
   reducer,
   type Action,
@@ -738,10 +741,13 @@ const withProposal = run(
   [received(envelope({ events: [assistantText(1), summary(2)], pending_proposal_id: PROPOSAL_A }))],
   started,
 );
+const pressing = run([{ type: "request_started", kind: "press" }], withProposal);
 
 describe("the demo field sets the notice state (DD42, W19)", () => {
   it("is local mode, with no notice, until the contract says otherwise", () => {
     expect(initialState.demo).toBeNull();
+    expect(initialState.blocked).toBeNull();
+    expect(initialState.pressesBlocked).toBe(false);
   });
 
   it("keeps local mode when the contract's demo is null, as the same state", () => {
@@ -779,5 +785,380 @@ describe("the demo field sets the notice state (DD42, W19)", () => {
       conversationId: OTHER_CONVERSATION,
       demo: { notice: DEMO, noticeAccepted: true },
     });
+  });
+
+  it("takes notice_not_accepted as the host saying the notice is not accepted", () => {
+    const accepted = run([contract(DEMO), { type: "notice_accepted" }], started);
+    const refused = run(
+      [
+        { type: "request_started", kind: "create" },
+        received(failure("notice_not_accepted", { conversation_id: null })),
+      ],
+      accepted,
+    );
+    expect(refused.demo).toEqual({ notice: DEMO, noticeAccepted: false });
+  });
+});
+
+describe("each demo code derives its own blocked state (W19, S19.1)", () => {
+  const six = [
+    "demo_paused",
+    "demo_busy",
+    "rate_limited",
+    "demo_reset",
+    "notice_not_accepted",
+    "turn_deadline_exceeded",
+  ] as const;
+
+  it("names exactly the six codes of the spec", () => {
+    expect([...BLOCKED_CODES].sort()).toEqual([...six].sort());
+  });
+
+  it.each(six)(
+    "%s answering a message blocks with that code and shows the host's error",
+    (code) => {
+      const state = run(
+        [
+          { type: "request_started", kind: "message", text: "hola" },
+          received(failure(code, { conversation_id: null })),
+        ],
+        withProposal,
+      );
+      expect(state.blocked).toBe(code);
+      expect(state.error?.code).toBe(code);
+      expect(state.inFlight).toBe("none");
+    },
+  );
+
+  it.each(six)("%s is cleared when the next request starts", (code) => {
+    const blocked = run(
+      [
+        { type: "request_started", kind: "message", text: "hola" },
+        received(failure(code, { conversation_id: null })),
+      ],
+      withProposal,
+    );
+    // demo_reset retires the conversation: only a create can start again.
+    const next = reducer(blocked, { type: "request_started", kind: "create" });
+    expect(next.blocked).toBeNull();
+    expect(next.error).toBeNull();
+  });
+
+  it("is cleared by a request that fails with no envelope", () => {
+    const blocked = run(
+      [
+        { type: "request_started", kind: "message", text: "hola" },
+        received(failure("demo_paused", { conversation_id: null })),
+        { type: "request_started", kind: "message", text: "otra vez" },
+        { type: "request_failed", failure: "network" },
+      ],
+      withProposal,
+    );
+    expect(blocked.blocked).toBeNull();
+    expect(blocked.error?.code).toBe("network_error");
+  });
+
+  it("is cleared by a good answer", () => {
+    const state = run(
+      [
+        { type: "request_started", kind: "message", text: "hola" },
+        received(failure("demo_paused", { conversation_id: null })),
+        { type: "request_started", kind: "message", text: "otra vez" },
+        received(envelope({ events: [assistantText(3)], seq: 3, pending_proposal_id: PROPOSAL_A })),
+      ],
+      withProposal,
+    );
+    expect(state.blocked).toBeNull();
+  });
+
+  it.each([
+    "conversation_busy",
+    "conversation_not_found",
+    "turn_failed",
+    "invalid_request",
+  ] as const)("%s is not a demo state", (code) => {
+    const state = run(
+      [{ type: "request_started", kind: "message", text: "hola" }, received(failure(code))],
+      withProposal,
+    );
+    expect(state.blocked).toBeNull();
+  });
+
+  it("is no blocked state without an error", () => {
+    expect(withProposal.blocked).toBeNull();
+    expect(started.blocked).toBeNull();
+  });
+
+  it("a blocked turn leaves the pending proposal and the page's other facts as they were", () => {
+    const state = run(
+      [
+        { type: "request_started", kind: "message", text: "hola" },
+        received(failure("demo_paused", { conversation_id: null })),
+      ],
+      withProposal,
+    );
+    expect(state.pendingProposalId).toBe(PROPOSAL_A);
+    expect(state.chat.slice(0, withProposal.chat.length)).toEqual(withProposal.chat);
+    expect(state.conversationGone).toBe(false);
+    expect(state.pressesBlocked).toBe(false);
+  });
+});
+
+describe("demo_reset retires the conversation and the proposal (S19.2)", () => {
+  const reset = (from: ConversationState, kind: "message" | "press" | "cancel" = "message") =>
+    run(
+      [
+        kind === "message"
+          ? { type: "request_started", kind, text: "hola" }
+          : { type: "request_started", kind },
+        received(failure("demo_reset", { conversation_id: null })),
+      ],
+      from,
+    );
+
+  it.each(["message", "press", "cancel"] as const)(
+    "clears the pending proposal and disables the Dale button after a %s",
+    (kind) => {
+      expect(canPressDale(withProposal)).toBe(true);
+      const state = reset(withProposal, kind);
+      expect(state.pendingProposalId).toBeNull();
+      expect(canPressDale(state)).toBe(false);
+      expect(proposalReachable(state)).toBe(false);
+    },
+  );
+
+  it("offers a new conversation: it takes nothing more but a create", () => {
+    const state = reset(withProposal);
+    expect(state.conversationGone).toBe(true);
+    expect(reducer(state, { type: "request_started", kind: "message", text: "hola" })).toBe(state);
+    expect(reducer(state, { type: "request_started", kind: "press" })).toBe(state);
+    expect(reducer(state, { type: "request_started", kind: "cancel" })).toBe(state);
+    expect(reducer(state, { type: "request_started", kind: "create" }).inFlight).toBe("create");
+  });
+
+  it("shows the old proposal as one no press can reach", () => {
+    expect(proposalStatus(reset(withProposal), PROPOSAL_A)).toBe("superseded");
+  });
+
+  it("is replaced whole by the conversation a create then opens", () => {
+    const next = run(
+      [
+        { type: "request_started", kind: "create" },
+        received(envelope({ conversation_id: OTHER_CONVERSATION })),
+      ],
+      reset(withProposal),
+    );
+    expect(next).toEqual({ ...initialState, conversationId: OTHER_CONVERSATION });
+  });
+
+  it("is a retired conversation even when the reset answers a create that failed to replace it", () => {
+    const state = run(
+      [
+        { type: "request_started", kind: "create" },
+        received(failure("demo_reset", { conversation_id: null })),
+      ],
+      withProposal,
+    );
+    expect(state.blocked).toBe("demo_reset");
+    expect(state.pendingProposalId).toBeNull();
+    expect(state.conversationGone).toBe(true);
+  });
+});
+
+describe("a press the demo refuses before the brain (W13, S13.4, S15.5)", () => {
+  const noticeAnswer = envelope({
+    events: [systemNotice(3, "proposal_not_pending")],
+    seq: 3,
+    pending_proposal_id: null,
+  });
+
+  it("keeps the summary the page showed and leaves the verdicts as they were", () => {
+    const earlier = run(
+      [
+        received(
+          envelope({ events: [verdict(3, PROPOSAL_A)], seq: 3, pending_proposal_id: PROPOSAL_A }),
+        ),
+      ],
+      withProposal,
+    );
+    const state = run(
+      [
+        { type: "request_started", kind: "press" },
+        received(envelope({ events: [systemNotice(4)], seq: 4, pending_proposal_id: PROPOSAL_A })),
+      ],
+      earlier,
+    );
+    expect(state.verdicts).toEqual(earlier.verdicts);
+    expect(state.verdicts).toHaveLength(1);
+    expect(state.chat.map((i) => i.kind === "event" && i.event.type)).toEqual([
+      "AssistantText",
+      "ProposalSummary",
+      "SystemNotice",
+    ]);
+    expect(state.chat.slice(0, earlier.chat.length)).toEqual(earlier.chat);
+  });
+
+  it("shows the notice and no verdict when none was ever issued", () => {
+    const state = run(
+      [{ type: "request_started", kind: "press" }, received(noticeAnswer)],
+      withProposal,
+    );
+    expect(state.verdicts).toEqual([]);
+    expect(state.chat.at(-1)).toMatchObject({ event: { type: "SystemNotice" } });
+    expect(state.chat.some((i) => i.kind === "event" && i.event.type === "ProposalSummary")).toBe(
+      true,
+    );
+    expect(state.blocked).toBeNull();
+    expect(state.pressesBlocked).toBe(false);
+  });
+});
+
+describe("a press answered rate_limited blocks further presses (S3.8, W19)", () => {
+  const limited = (from: ConversationState) =>
+    run([received(failure("rate_limited", { seq: 2, pending_proposal_id: PROPOSAL_A }))], from);
+
+  it("blocks with its own state, keeps the proposal and disables the Dale button", () => {
+    const state = limited(pressing);
+    expect(state.blocked).toBe("rate_limited");
+    expect(state.pressesBlocked).toBe(true);
+    expect(state.pendingProposalId).toBe(PROPOSAL_A);
+    expect(state.verdicts).toEqual([]);
+    expect(canPressDale(state)).toBe(false);
+    expect(reducer(state, { type: "request_started", kind: "press" })).toBe(state);
+  });
+
+  it("stays blocked for presses after the next request starts, until a new conversation", () => {
+    const state = run(
+      [
+        { type: "request_started", kind: "message", text: "hola" },
+        received(envelope({ events: [assistantText(3)], seq: 3, pending_proposal_id: PROPOSAL_A })),
+      ],
+      limited(pressing),
+    );
+    expect(state.blocked).toBeNull();
+    expect(state.pressesBlocked).toBe(true);
+    expect(canPressDale(state)).toBe(false);
+  });
+
+  it("still lets the customer talk and cancel, which are not presses", () => {
+    const state = limited(pressing);
+    expect(proposalReachable(state)).toBe(true);
+    expect(
+      reducer(state, { type: "request_started", kind: "message", text: "hola" }).inFlight,
+    ).toBe("message");
+    expect(reducer(state, { type: "request_started", kind: "cancel" }).inFlight).toBe("cancel");
+  });
+
+  it("is lifted by the conversation a create opens", () => {
+    const next = run(
+      [
+        { type: "request_started", kind: "create" },
+        received(envelope({ conversation_id: OTHER_CONVERSATION })),
+      ],
+      limited(pressing),
+    );
+    expect(next).toEqual({ ...initialState, conversationId: OTHER_CONVERSATION });
+  });
+
+  it("is not set by a turn the limits refuse: that blocks the turn, not the press", () => {
+    const state = run(
+      [
+        { type: "request_started", kind: "message", text: "hola" },
+        received(failure("rate_limited", { conversation_id: null })),
+      ],
+      withProposal,
+    );
+    expect(state.blocked).toBe("rate_limited");
+    expect(state.pressesBlocked).toBe(false);
+    expect(canPressDale(state)).toBe(true);
+  });
+
+  it("is not set by a press that failed with no envelope", () => {
+    const state = run([{ type: "request_failed", failure: "network" }], pressing);
+    expect(state.pressesBlocked).toBe(false);
+  });
+});
+
+describe("a turn answered rate_limited blocks further turns (S3.8, W19)", () => {
+  const talking: Action = { type: "request_started", kind: "message", text: "hola" };
+  const limited = (from: ConversationState = withProposal) =>
+    run([talking, received(failure("rate_limited", { conversation_id: null }))], from);
+
+  it("starts with no turn blocked", () => {
+    expect(initialState.turnsBlocked).toBe(false);
+    expect(canSendTurn(withProposal)).toBe(true);
+  });
+
+  it("blocks with its own state and takes no further turn", () => {
+    const state = limited();
+    expect(state.blocked).toBe("rate_limited");
+    expect(state.turnsBlocked).toBe(true);
+    expect(canSendTurn(state)).toBe(false);
+    expect(reducer(state, talking)).toBe(state);
+  });
+
+  it("stays blocked after the next request starts, until a new conversation", () => {
+    const state = run([{ type: "request_started", kind: "cancel" }], limited());
+    expect(state.blocked).toBeNull();
+    expect(state.turnsBlocked).toBe(true);
+    expect(canSendTurn(state)).toBe(false);
+  });
+
+  it("leaves the press and the cancel alone: only the turn cap is spent", () => {
+    const state = limited();
+    expect(state.pressesBlocked).toBe(false);
+    expect(canPressDale(state)).toBe(true);
+    expect(proposalReachable(state)).toBe(true);
+    expect(reducer(state, { type: "request_started", kind: "cancel" }).inFlight).toBe("cancel");
+  });
+
+  it("is lifted by the conversation a create opens", () => {
+    const next = run(
+      [
+        { type: "request_started", kind: "create" },
+        received(envelope({ conversation_id: OTHER_CONVERSATION })),
+      ],
+      limited(),
+    );
+    expect(next).toEqual({ ...initialState, conversationId: OTHER_CONVERSATION });
+  });
+
+  it("is not set by a press answered rate_limited, which blocks the press only", () => {
+    const state = run(
+      [received(failure("rate_limited", { seq: 2, pending_proposal_id: PROPOSAL_A }))],
+      pressing,
+    );
+    expect(state.turnsBlocked).toBe(false);
+    expect(canSendTurn(state)).toBe(true);
+  });
+
+  it("is not set by the other codes a turn can be answered with", () => {
+    for (const code of ["demo_paused", "demo_busy", "turn_deadline_exceeded"] as const) {
+      const answer = received(failure(code, { conversation_id: null }));
+      expect(run([talking, answer], withProposal).turnsBlocked).toBe(false);
+    }
+  });
+
+  it("takes no turn for a retired conversation either", () => {
+    const gone = run(
+      [received(failure("conversation_not_found", { conversation_id: null }))],
+      withProposal,
+    );
+    expect(gone.conversationGone).toBe(true);
+    expect(canSendTurn(gone)).toBe(false);
+  });
+});
+
+describe("local mode is the v0.2 page (S17.6)", () => {
+  it("never blocks on a v0.2 error code and never gives the demo codes a meaning of their own", () => {
+    for (const code of ["conversation_busy", "turn_failed", "internal_error"] as const) {
+      const state = run(
+        [{ type: "request_started", kind: "message", text: "hola" }, received(failure(code))],
+        withProposal,
+      );
+      expect(state.blocked).toBeNull();
+      expect(state.demo).toBeNull();
+      expect(canPressDale(state)).toBe(true);
+    }
   });
 });
