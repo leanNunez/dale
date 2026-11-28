@@ -10,7 +10,8 @@ from starlette.types import Message, Receive, Scope, Send
 
 from dale.channels.web.contract import ResponseEnvelope
 from dale.channels.web.errors import WebErrorCode, message_for
-from dale.channels.web.guard import CSP, MAX_BODY, AllowList, RequestGuard
+from dale.channels.web.guard import MAX_BODY, AllowList, RequestGuard
+from dale.channels.web.responses import CSP
 
 PORT = 8000
 LOOPBACK = f"http://127.0.0.1:{PORT}"
@@ -274,3 +275,12 @@ def test_only_api_paths_are_not_stored(client: TestClient) -> None:
     assert client.get("/v1/contract").headers["cache-control"] == "no-store"
     assert client.get("/health").headers["cache-control"] == "no-store"
     assert "cache-control" not in client.get("/index.html").headers
+
+
+def test_a_root_path_does_not_hide_an_api_path_from_no_store(app: Recorder) -> None:
+    """The routed path is `path` minus `root_path`, so `/app/v1/...` is still an API response."""
+    allow = AllowList.loopback(PORT)
+    with TestClient(RequestGuard(app, allow), base_url=LOOPBACK, root_path="/app") as prefixed:
+        assert prefixed.get("/app/v1/contract").headers["cache-control"] == "no-store"
+        assert prefixed.get("/app/health").headers["cache-control"] == "no-store"
+        assert "cache-control" not in prefixed.get("/app/index.html").headers

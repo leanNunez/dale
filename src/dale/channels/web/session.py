@@ -18,15 +18,15 @@ import re
 import secrets
 from typing import Final
 
-from starlette._utils import get_route_path
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from dale.channels.web.client import STATE_KEY
 from dale.channels.web.demo import VISITOR_KEY, Visitor
 from dale.channels.web.errors import WebErrorCode
+from dale.channels.web.paths import route_path
 from dale.channels.web.request_log import note
-from dale.channels.web.routes import error_response
+from dale.channels.web.responses import error_response
 
 COOKIE: Final = "__Host-dale_session"
 ATTRIBUTES: Final = "HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=86400"  # log D18
@@ -65,7 +65,7 @@ class SessionLayer:
         self.app, self._key = app, key
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        path = get_route_path(scope) if scope["type"] == "http" else ""  # as the router does
+        path = route_path(scope) if scope["type"] == "http" else ""  # as the router does
         create = scope["type"] == "http" and scope["method"] == "POST" and path == CREATE
         if not (create or path.startswith(f"{CREATE}/")):
             await self.app(scope, receive, send)

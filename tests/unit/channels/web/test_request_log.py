@@ -73,7 +73,16 @@ def test_each_v1_request_logs_one_line_with_no_text_address_or_agent(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     turn = TurnResult((HELLO,), None, USAGE)
-    client = logged(DemoRegistry(lambda: FakeBackend([turn]), Policy()))
+    client = logged(
+        DemoRegistry(
+            lambda: FakeBackend([turn]),
+            Policy(),
+            live=10,
+            idle_ttl=1800.0,
+            concurrent_turns=4,
+            conversation_turns=20,
+        )
+    )
     sent = {**SENT, "user-agent": AGENT}
     with caplog.at_level(logging.DEBUG):
         talk = client.post("/v1/conversations", headers=sent, json=ACCEPTED).json()

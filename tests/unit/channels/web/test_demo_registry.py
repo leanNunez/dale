@@ -119,7 +119,15 @@ def demo(
     factory: Factory | None = None,
     policy: Policy | None = None,
 ) -> DemoRegistry:
-    return DemoRegistry(factory or Factory(), policy or Policy(), clock=clock or Clock(), live=live)
+    return DemoRegistry(
+        factory or Factory(),
+        policy or Policy(),
+        clock=clock or Clock(),
+        live=live,
+        idle_ttl=1800.0,
+        concurrent_turns=4,
+        conversation_turns=20,
+    )
 
 
 def created(registry: DemoRegistry, who: Visitor) -> WebConversation:
@@ -317,7 +325,16 @@ def test_two_concurrent_creates_of_one_session_leave_one_conversation() -> None:
 
 def test_the_press_wait_reaches_the_conversations_press_locks() -> None:
     backend = FakeBackend([said([HELLO, SUMMARY])], [DONE])
-    registry = DemoRegistry(lambda: backend, Policy(), clock=Clock(), press_wait=0.05)
+    registry = DemoRegistry(
+        lambda: backend,
+        Policy(),
+        clock=Clock(),
+        press_wait=0.05,
+        live=10,
+        idle_ttl=1800.0,
+        concurrent_turns=4,
+        conversation_turns=20,
+    )
     talk = created(registry, A)
     with registry.using(talk.id, A):  # a turn needs its requester (log D91)
         talk.turn(CustomerText("quiero yerba"))

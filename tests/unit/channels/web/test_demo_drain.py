@@ -96,7 +96,15 @@ def test_a_request_counts_until_it_ends_also_on_an_exception() -> None:
 
 def test_the_sweep_skips_a_conversation_with_work_in_flight() -> None:  # S17.5
     clock, backend = Clock(), FakeBackend([said([HELLO])])
-    registry = DemoRegistry(lambda: backend, Policy(), clock=clock, live=1)
+    registry = DemoRegistry(
+        lambda: backend,
+        Policy(),
+        clock=clock,
+        live=1,
+        idle_ttl=1800.0,
+        concurrent_turns=4,
+        conversation_turns=20,
+    )
     talk = created(registry, A)
     with registry.using(talk.id, A) as outer:
         with registry.using(talk.id, A):
