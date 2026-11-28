@@ -1,6 +1,6 @@
 // Generates the page's contract types from the host's published schemas (D20, S5.3):
 //   npm run gen:contract
-// Reads contracts/v1/*.schema.json and components.json, writes src/contract/generated/ (committed).
+// Reads contracts/v1/*.schema.json, components.json and notice.json, writes src/contract/generated/ (committed).
 // The output is deterministic, so CI regenerates it and fails on any `git diff`.
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -47,7 +47,21 @@ async function componentsMap() {
   ];
 }
 
-const files = [...(await Promise.all((await schemaFiles()).map(typesFor))), await componentsMap()];
+async function noticeModule() {
+  const notice = JSON.parse(await readFile(join(SOURCE, "notice.json"), "utf8"));
+  const body = JSON.stringify(notice, null, 2);
+  return [
+    "notice.ts",
+    `${BANNER}\n\n/** The notice this page shows: its wording belongs to this version (DD42). */\n` +
+      `export const NOTICE = ${body} as const;\n`,
+  ];
+}
+
+const files = [
+  ...(await Promise.all((await schemaFiles()).map(typesFor))),
+  await componentsMap(),
+  await noticeModule(),
+];
 await rm(OUT, { recursive: true, force: true });
 await mkdir(OUT, { recursive: true });
 for (const [name, text] of files) {

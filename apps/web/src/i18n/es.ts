@@ -150,5 +150,27 @@ export const es = {
       each: "c/u",
     },
   },
+  // The demo's notice, accept step and reference. The wording is the owner's to
+  // approve (hard gate 4, task 13c.3) and a change to it bumps `NOTICE.version`. The deletion
+  // contact is not here: it lives on the privacy page, from the server settings.
+  banner: {
+    label: "Aviso de la demo",
+    text: (days: number) =>
+      `Esta es una demo: un asistente automático de prueba. Los datos son ficticios: no escribas datos personales reales. Las conversaciones se guardan durante ${days} ${days === 1 ? "día" : "días"}.`,
+    link: "Aviso de privacidad",
+    newTab: "(se abre en otra pestaña)",
+  },
+  // The host moved to another notice after this page was loaded (an open tab outlives a deploy).
+  noticeChanged:
+    "El aviso de la demo cambió desde que se abrió esta página. Recarga la página para leer el aviso vigente y poder aceptarlo.",
+  accept: {
+    title: "Antes de empezar",
+    text: "Para abrir una conversación hay que aceptar el aviso de la demo que figura arriba.",
+    button: "Acepto el aviso",
+  },
+  reference: {
+    label: "Referencia de la conversación",
+    hint: "Si quieres que se borre esta conversación, indica esta referencia al pedirlo (ver el aviso de privacidad).",
+  },
   newConversation: "Empezar una conversación nueva",
 } as const;

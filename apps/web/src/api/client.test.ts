@@ -31,6 +31,16 @@ describe("requests", () => {
     expect(reply).toEqual(envelope());
   });
 
+  it("creates with the notice version the customer accepted, and with nothing else", async () => {
+    const fetchFn = respond(JSON.stringify(envelope()), 201);
+    await createApi(asFetch(fetchFn)).createConversation(7);
+
+    const [[url, init]] = calls(fetchFn) as [FetchCall];
+    expect(url).toBe("/v1/conversations");
+    expect(init.method).toBe("POST");
+    expect(init.body).toBe('{"notice_version":7}');
+  });
+
   it("posts each command to its own route with exactly the fields the contract names", async () => {
     const fetchFn = respond(JSON.stringify(envelope()));
     const api = createApi(asFetch(fetchFn));

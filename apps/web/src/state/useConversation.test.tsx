@@ -2,9 +2,11 @@ import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { ClientError } from "../api/client";
+import { NOTICE } from "../contract";
 import {
   CONVERSATION,
   DEMO,
+  NEWER_DEMO,
   OTHER_CONVERSATION,
   PROPOSAL_A,
   assistantText,
@@ -367,5 +369,99 @@ describe("a turn the host answers rate_limited (S3.8)", () => {
     act(() => hook.result.current.start());
     await release(envelope({ conversation_id: OTHER_CONVERSATION }));
     expect(hook.result.current.canSend).toBe(true);
+  });
+});
+
+describe("the accept step sends the accepted notice version on create (O7, S7.2)", () => {
+  const settle = () => act(async () => void (await Promise.resolve()));
+  async function onDemoHost() {
+    const fake = fakeApi();
+    fake.api.readContract.mockResolvedValue(contractInfo(DEMO));
+    const hook = renderHook(() => useConversation(fake.api));
+    await settle();
+    return { ...fake, hook };
+  }
+
+  it("needs the acceptance in demo mode, and in local mode never", async () => {
+    const { hook } = await onDemoHost();
+    expect(hook.result.current.needsAcceptance).toBe(true);
+    const local = renderHook(() => useConversation(fakeApi().api));
+    expect(local.result.current.needsAcceptance).toBe(false);
+  });
+
+  it("creates with no version before the acceptance, so the host's own refusal decides", async () => {
+    const { api, hook } = await onDemoHost();
+    act(() => hook.result.current.start());
+    expect(api.createConversation).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it("creates with the version once the customer accepts, from start and from the first send", async () => {
+    const { api, release, hook } = await onDemoHost();
+    act(() => hook.result.current.accept());
+    expect(hook.result.current.needsAcceptance).toBe(false);
+
+    act(() => hook.result.current.start());
+    expect(api.createConversation).toHaveBeenLastCalledWith(DEMO.notice_version);
+    await release(envelope());
+
+    act(() => hook.result.current.start());
+    await release(envelope({ conversation_id: OTHER_CONVERSATION }));
+    expect(api.createConversation).toHaveBeenCalledTimes(2);
+    expect(api.createConversation).toHaveBeenLastCalledWith(DEMO.notice_version);
+  });
+
+  it("sends the version with the create that a first message opens", async () => {
+    const { api, hook } = await onDemoHost();
+    act(() => hook.result.current.accept());
+    act(() => void hook.result.current.send("hola"));
+    expect(api.createConversation).toHaveBeenCalledExactlyOnceWith(DEMO.notice_version);
+  });
+
+  it("sends the notice version this page shows, never one it did not show (DD42)", async () => {
+    const { api, hook } = await onDemoHost();
+    act(() => hook.result.current.accept());
+    act(() => hook.result.current.start());
+    expect(api.createConversation).toHaveBeenCalledExactlyOnceWith(NOTICE.notice_version);
+  });
+
+  it("sends no create to a host whose notice is not the one this page shows, at load or after a redeploy", async () => {
+    const { api, release, hook } = await onDemoHost();
+    api.readContract.mockResolvedValue(contractInfo(NEWER_DEMO));
+    act(() => hook.result.current.accept());
+    act(() => hook.result.current.start());
+    await release(failure("notice_not_accepted", { conversation_id: null }));
+    await settle();
+    expect(hook.result.current.noticeChanged).toBe(true);
+    act(() => hook.result.current.accept());
+    act(() => hook.result.current.start());
+    act(() => void hook.result.current.send("hola"));
+    expect(api.createConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for the acceptance again under a spent turn cap instead of looping the refusal", async () => {
+    const { api, release, hook } = await onDemoHost();
+    act(() => hook.result.current.accept());
+    act(() => hook.result.current.start());
+    await release(envelope());
+    act(() => void hook.result.current.send("hola"));
+    await release(failure("rate_limited", { seq: 1 }));
+    act(() => hook.result.current.start());
+    await release(failure("notice_not_accepted", { conversation_id: null }));
+    await settle();
+    expect(hook.result.current.needsAcceptance).toBe(true);
+
+    act(() => hook.result.current.accept());
+    act(() => hook.result.current.start());
+    expect(api.createConversation.mock.calls).toEqual([
+      [NOTICE.notice_version],
+      [NOTICE.notice_version],
+      [NOTICE.notice_version],
+    ]);
+  });
+
+  it("does nothing on accept in local mode", () => {
+    const { result } = renderHook(() => useConversation(fakeApi().api));
+    act(() => result.current.accept());
+    expect(result.current.state).toBe(initialState);
   });
 });

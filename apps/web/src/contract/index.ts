@@ -22,6 +22,7 @@ export type {
   VerdictIssuedEvent,
 } from "./generated/ResponseEnvelope";
 export { COMPONENTS } from "./generated/components";
+export { NOTICE } from "./generated/notice";
 export type { ComponentName, EventType } from "./generated/components";
 
 /** Every event the host emits, discriminated on `type`. */
