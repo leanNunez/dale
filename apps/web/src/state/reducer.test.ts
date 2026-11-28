@@ -844,6 +844,23 @@ describe("each demo code derives its own blocked state (W19, S19.1)", () => {
     expect(next.error).toBeNull();
   });
 
+  it.each(["create", "message", "press", "cancel"] as const)(
+    "remembers that a %s was the request a blocked answer came to, until the next starts",
+    (kind) => {
+      const start: Action =
+        kind === "message"
+          ? { type: "request_started", kind, text: "hola" }
+          : { type: "request_started", kind };
+      const state = run(
+        [start, received(failure("rate_limited", { conversation_id: null }))],
+        withProposal,
+      );
+      expect(state.blockedBy).toBe(kind);
+      expect(reducer(state, { type: "request_started", kind: "create" }).blockedBy).toBeNull();
+      expect(initialState.blockedBy).toBeNull();
+    },
+  );
+
   it("is cleared by a request that fails with no envelope", () => {
     const blocked = run(
       [

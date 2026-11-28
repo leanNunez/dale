@@ -106,6 +106,8 @@ export interface ConversationState {
   demo: DemoState | null;
   /** The demo code the last answer carried, or null: it ends when the next request starts. */
   blocked: BlockedCode | null;
+  /** The kind of request `blocked` answered, so a view says what was refused; null with it. */
+  blockedBy: Exclude<InFlight, "none"> | null;
   /**
    * The host answered a press `rate_limited`: the press cap of this conversation is spent, so no
    * press can pass until a create replaces it. Unlike `blocked`, it outlives the next request.
@@ -133,6 +135,7 @@ export const initialState: ConversationState = {
   conversationGone: false,
   demo: null,
   blocked: null,
+  blockedBy: null,
   pressesBlocked: false,
   turnsBlocked: false,
 };
@@ -221,7 +224,7 @@ function canStart(state: ConversationState, action: Extract<Action, { type: "req
 
 function start(state: ConversationState, action: Extract<Action, { type: "request_started" }>) {
   if (!canStart(state, action)) return state;
-  const next = { ...state, inFlight: action.kind, error: null, blocked: null };
+  const next = { ...state, inFlight: action.kind, error: null, blocked: null, blockedBy: null };
   if (action.kind !== "message") return next;
   const line: CustomerLine = { kind: "customer", id: state.customerLines, text: action.text };
   return { ...next, chat: [...state.chat, line], customerLines: state.customerLines + 1 };
@@ -380,7 +383,9 @@ function receive(state: ConversationState, envelope: ResponseEnvelope): Conversa
     inFlight: "none",
     error,
     blocked: error !== null && isBlockedCode(error.code) ? error.code : null,
+    blockedBy: null,
   };
+  if (next.blocked !== null && state.inFlight !== "none") next = { ...next, blockedBy: state.inFlight };
   for (const event of envelope.events as unknown[]) {
     if (usable(event, next)) {
       next = { ...applyEvent(next, event), lastSeq: event.seq };
@@ -441,6 +446,7 @@ export function reducer(state: ConversationState, action: Action): ConversationS
         ...state,
         inFlight: "none",
         blocked: null,
+        blockedBy: null,
         error: {
           code: action.failure === "network" ? "network_error" : "malformed_response",
           message: null,

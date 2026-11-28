@@ -1,4 +1,5 @@
 import type { ErrorCode } from "../contract";
+import type { DemoViewKind } from "../state/pageStates";
 
 /** Every label the page shows, in Spanish (W16). Components import from here, never inline. */
 export const es = {
@@ -150,7 +151,7 @@ export const es = {
       each: "c/u",
     },
   },
-  // The demo's notice, accept step and reference. The wording is the owner's to
+  // The demo's notice, accept step, state views and reference. The wording is the owner's to
   // approve (hard gate 4, task 13c.3) and a change to it bumps `NOTICE.version`. The deletion
   // contact is not here: it lives on the privacy page, from the server settings.
   banner: {
@@ -172,5 +173,40 @@ export const es = {
     label: "Referencia de la conversación",
     hint: "Si quieres que se borre esta conversación, indica esta referencia al pedirlo (ver el aviso de privacidad).",
   },
+  // One state per demo code (W19) and one per spent cap, each in its own words.
+  demoStates: {
+    demo_paused: {
+      title: "La demo está en pausa",
+      text: "La demo está en pausa por ahora. Vuelve a intentarlo más tarde.",
+    },
+    demo_busy: {
+      title: "La demo está ocupada",
+      text: "Hay muchas conversaciones abiertas en este momento. Vuelve a intentarlo en unos minutos.",
+    },
+    rate_limited: {
+      title: "Demasiadas solicitudes",
+      text: "Se hicieron demasiadas solicitudes seguidas. Espera un momento y vuelve a intentarlo.",
+    },
+    presses_blocked: {
+      title: "Límite de pulsaciones del botón Dale alcanzado",
+      text: "Esta conversación alcanzó el máximo de pulsaciones del botón Dale, así que el botón queda deshabilitado.",
+    },
+    turns_blocked: {
+      title: "Límite de mensajes alcanzado",
+      text: "Esta conversación alcanzó el máximo de mensajes. Empieza una conversación nueva para seguir.",
+    },
+    demo_reset: {
+      title: "La demo se reinició",
+      text: "Esta conversación terminó y su propuesta ya no se puede confirmar. Empieza una conversación nueva.",
+    },
+    notice_not_accepted: {
+      title: "Falta aceptar el aviso",
+      text: "Para empezar hay que aceptar el aviso de la demo.",
+    },
+    turn_deadline_exceeded: {
+      title: "La respuesta tardó demasiado",
+      text: "El turno superó el tiempo permitido y se cortó. Vuelve a intentarlo.",
+    },
+  } satisfies Record<DemoViewKind, { title: string; text: string }>,
   newConversation: "Empezar una conversación nueva",
 } as const;
