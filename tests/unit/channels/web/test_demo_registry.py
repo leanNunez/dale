@@ -1,6 +1,7 @@
 """The demo registry (W17 S17.3, S17.4; O2 S2.2; DD43; log D66, D72, D77, D79-D83): a live cap,
-an idle TTL on a fake clock, ownership by session hash only, one conversation per session, and
-one mutex that is never held while a conversation is lent or a backend is built."""
+an idle TTL on a fake clock, ownership by session hash only, one conversation per session,
+tombstones that answer `demo_reset` to their owner, and one mutex that is never held while a
+conversation is lent or a backend is built."""
 
 import threading
 from collections.abc import Callable
@@ -17,9 +18,20 @@ from dale.channels.web.conversations import (
 )
 from dale.channels.web.demo import Visitor
 from dale.channels.web.errors import WebErrorCode
-from dale.channels.web.registry import DemoRegistry
+from dale.channels.web.registry import TOMBSTONES, DemoRegistry
+from dale.shared.customer_input import CustomerText, Key, KeyPress
 from dale.shared.errors import ErrorCode
-from tests.unit.channels.web.test_conversations import WAIT, FakeBackend
+from tests.unit.channels.web.test_conversations import (
+    DONE,
+    HELLO,
+    PID,
+    SUMMARY,
+    WAIT,
+    FakeBackend,
+    Running,
+    code,
+    said,
+)
 
 MINUTE = 60.0
 NOT_FOUND = WebErrorCode.CONVERSATION_NOT_FOUND
@@ -153,6 +165,26 @@ def test_another_sessions_id_is_not_found_and_keeps_nothing_alive() -> None:  # 
     assert lent(registry, talk.id, A) is NOT_FOUND
 
 
+def test_a_conversation_lent_at_29_minutes_stays_live_while_its_request_runs() -> None:  # D83
+    clock = Clock()
+    registry = demo(live=1, clock=clock)
+    talk = created(registry, A)
+    clock.now += 29 * MINUTE
+    with registry.using(talk.id, A) as found:
+        assert found is talk
+        clock.now += 2 * MINUTE  # 31 minutes since the create, 2 since the lend
+        assert registry.create(B) is WebErrorCode.DEMO_BUSY  # the lend touched it
+    assert lent(registry, talk.id, A) is talk
+
+
+def test_live_does_not_count_an_expired_conversation() -> None:  # status reads it
+    clock = Clock()
+    registry = demo(clock=clock)
+    created(registry, A)
+    clock.now += 30 * MINUTE
+    assert registry.live() == 0
+
+
 def test_the_same_session_from_another_address_owns_it() -> None:  # log D66
     registry = demo()
     talk = created(registry, A)
@@ -207,6 +239,75 @@ def test_a_failed_build_keeps_the_earlier_one_and_frees_its_slot(failure: Except
     assert registry.live() == 2
 
 
+def test_two_concurrent_creates_of_one_session_leave_one_conversation() -> None:
+    factory = Factory()
+    factory.gate = threading.Event()
+    registry = demo(factory=factory)
+    results: list[WebConversation | Code] = []
+
+    def ask() -> None:
+        found = registry.create(A)
+        with factory.progress:
+            results.append(found)
+            factory.progress.notify_all()
+
+    threads = [threading.Thread(target=ask, daemon=True) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    with factory.progress:  # both are building: neither has committed
+        assert factory.progress.wait_for(lambda: factory.built == 2, WAIT)
+    factory.gate.set()
+    for thread in threads:
+        thread.join(WAIT)
+    ids = [r.id for r in results if isinstance(r, WebConversation)]
+    assert len(ids) == 2 and registry.live() == 1
+    assert sum(lent(registry, i, A) is not NOT_FOUND for i in ids) == 1  # only one can be lent
+
+
+def test_the_press_wait_reaches_the_conversations_press_locks() -> None:
+    backend = FakeBackend([said([HELLO, SUMMARY])], [DONE])
+    registry = DemoRegistry(lambda: backend, clock=Clock(), press_wait=0.05)
+    talk = created(registry, A)
+    talk.turn(CustomerText("quiero yerba"))
+    backend.hold = True
+    first = Running(lambda: talk.press(PID))
+    try:
+        assert backend.entered.wait(WAIT)
+        late = on_thread(lambda: talk.press(PID))  # gives up after 0.05 s, not 60 s
+        assert (late.status, code(late)) == (409, "conversation_busy")
+    finally:
+        backend.release.set()
+    assert first.done().status == 200
+    assert backend.pressed == [KeyPress(Key.DALE, PID)]
+
+
+def test_a_reset_leaves_tombstones_that_answer_demo_reset_to_their_owner() -> None:
+    registry = demo()
+    talk, other = created(registry, A), created(registry, B)
+    registry.end_all()
+    assert registry.live() == 0
+    assert lent(registry, talk.id, A) is WebErrorCode.DEMO_RESET
+    assert lent(registry, other.id, B) is WebErrorCode.DEMO_RESET
+    assert lent(registry, talk.id, B) is NOT_FOUND  # another session learns nothing
+    fresh = created(registry, A)
+    assert lent(registry, fresh.id, A) is fresh
+
+
+def test_tombstones_keep_the_newest_ten_thousand() -> None:
+    assert TOMBSTONES == 10_000
+    registry = demo()
+    ended: list[UUID] = []
+    for _ in range(TOMBSTONES // 10):
+        ended += [created(registry, visitor(n)).id for n in range(10)]
+        registry.end_all()
+    assert lent(registry, ended[0], visitor(0)) is WebErrorCode.DEMO_RESET
+    newest = created(registry, visitor(0)).id
+    registry.end_all()
+    assert lent(registry, ended[0], visitor(0)) is NOT_FOUND  # the oldest went first
+    assert lent(registry, ended[1], visitor(1)) is WebErrorCode.DEMO_RESET
+    assert lent(registry, newest, visitor(0)) is WebErrorCode.DEMO_RESET
+
+
 def test_a_lent_conversation_holds_no_mutex() -> None:  # deadlock with the conversation lock
     registry = demo()
     talk = created(registry, A)
@@ -215,6 +316,7 @@ def test_a_lent_conversation_holds_no_mutex() -> None:  # deadlock with the conv
         other = on_thread(lambda: created(registry, B))
         assert on_thread(lambda: lent(registry, other.id, B)) is other
         on_thread(registry.sweep)
+        on_thread(registry.end_all)
 
 
 def test_a_slow_build_holds_no_mutex_and_keeps_its_slot() -> None:

@@ -1,4 +1,4 @@
-"""The demo registry (W17, O2; DD43; design §4; log D66, D72, D77-D84): many live
+"""The demo registry (W17, O2, O11; DD43; design §4; log D66, D72, D77-D83): many live
 conversations, each owned by the session that created it, behind the `ConversationRegistry`
 port.
 
@@ -12,7 +12,9 @@ port.
   the client address never takes part (log D66). Another session's id, and any id with no
   visitor (log D77), answers `conversation_not_found`. A new conversation from a session ends
   that session's earlier one once it is built, so a failed create keeps it (log D80).
-- **Tombstones** (`demo_reset`) and `end_all` arrive in slice 9b2 (log D84).
+- **Tombstones.** `end_all` (the nightly reset, O11) turns every live conversation into a
+  tombstone that answers `demo_reset` to its owner and `conversation_not_found` to anyone else
+  (log D81). The newest `TOMBSTONES` are kept until restart; the oldest goes first.
 
 Locking: one mutex (a `Condition`, which slice 9c waits on) guards every table and counter here,
 and no table is read or written outside it. It is never held while a conversation is lent (the
@@ -42,6 +44,7 @@ from dale.channels.web.errors import WebErrorCode
 
 LIVE: Final = 10  # live conversations (W17 default)
 IDLE_TTL: Final = 30 * 60.0  # seconds with no request of the owner (W17 default)
+TOMBSTONES: Final = 10_000  # ids ended by a reset that still answer `demo_reset` (design §4)
 
 
 @dataclass(slots=True)
@@ -58,13 +61,15 @@ class DemoRegistry:
         clock: Callable[[], float] = time.monotonic,
         live: int = LIVE,
         idle_ttl: float = IDLE_TTL,
+        tombstones: int = TOMBSTONES,
         ids: Callable[[], UUID] = uuid4,
         press_wait: float = PRESS_WAIT,
     ) -> None:
         self._backend, self._clock, self._ids, self._wait = backend, clock, ids, press_wait
-        self._cap, self._ttl = live, idle_ttl
+        self._cap, self._ttl, self._keep = live, idle_ttl, tombstones
         self._mutex = threading.Condition(threading.Lock())
         self._live: dict[UUID, _Entry] = {}
+        self._ended: dict[UUID, bytes] = {}  # tombstones in insertion order, with their owner
         self._building = 0  # creates holding a reserved slot
 
     def create(self, visitor: Visitor | None = None) -> WebConversation | Code:
@@ -110,6 +115,15 @@ class DemoRegistry:
         with self._mutex:
             self._sweep()
 
+    def end_all(self) -> None:
+        """Ends every live conversation, leaving tombstones (O11 step 3; slice 9c drains first)."""
+        with self._mutex:
+            for conversation_id, entry in self._live.items():
+                self._ended[conversation_id] = entry.owner
+            self._live.clear()
+            while len(self._ended) > self._keep:
+                del self._ended[next(iter(self._ended))]  # the oldest first
+
     def live(self) -> int:
         with self._mutex:
             self._sweep()
@@ -124,6 +138,9 @@ class DemoRegistry:
         if entry is not None and self._owns(entry.owner, visitor):
             entry.last_seen = self._clock()  # lending is a touch (log D83)
             return entry
+        owner = self._ended.get(conversation_id)
+        if owner is not None and self._owns(owner, visitor):
+            return WebErrorCode.DEMO_RESET
         return WebErrorCode.CONVERSATION_NOT_FOUND
 
     def _sweep(self) -> None:
