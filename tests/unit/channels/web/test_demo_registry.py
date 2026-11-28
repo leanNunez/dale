@@ -57,7 +57,7 @@ class Factory:
 
     def __init__(self) -> None:
         self.built = 0
-        self.fail: Exception | None = None
+        self.fail: BaseException | None = None
         self.gate: threading.Event | None = None
         self.progress = threading.Condition()
 
@@ -73,10 +73,47 @@ class Factory:
         return FakeBackend()
 
 
+type Answer = WebErrorCode | BaseException | None
+
+
+class Policy:
+    """The demo policy port (design §4 steps 6 and 8): each call is logged, and answers its
+    `admits` or `creates` (a code, `None` to let the request on, or an exception it raises).
+    With `gate` set, a call named `gated` (any call when empty) signals `entered` and waits for
+    it."""
+
+    def __init__(self, log: list[str] | None = None) -> None:
+        self.log = [] if log is None else log
+        self.admits: Answer = None
+        self.creates: Answer = None
+        self.counted: list[Visitor] = []
+        self.gate: threading.Event | None = None
+        self.gated, self.entered = "", threading.Event()
+
+    def admit(self) -> WebErrorCode | None:
+        return self._answer("admit", self.admits)
+
+    def count_create(self, visitor: Visitor) -> WebErrorCode | None:
+        self.counted.append(visitor)
+        return self._answer("count_create", self.creates)
+
+    def _answer(self, name: str, answer: Answer) -> WebErrorCode | None:
+        self.log.append(name)
+        if self.gate is not None and self.gated in ("", name):
+            self.entered.set()
+            assert self.gate.wait(WAIT)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
 def demo(
-    live: int = 10, clock: Clock | None = None, factory: Factory | None = None
+    live: int = 10,
+    clock: Clock | None = None,
+    factory: Factory | None = None,
+    policy: Policy | None = None,
 ) -> DemoRegistry:
-    return DemoRegistry(factory or Factory(), clock=clock or Clock(), live=live)
+    return DemoRegistry(factory or Factory(), policy or Policy(), clock=clock or Clock(), live=live)
 
 
 def created(registry: DemoRegistry, who: Visitor) -> WebConversation:
@@ -274,7 +311,7 @@ def test_two_concurrent_creates_of_one_session_leave_one_conversation() -> None:
 
 def test_the_press_wait_reaches_the_conversations_press_locks() -> None:
     backend = FakeBackend([said([HELLO, SUMMARY])], [DONE])
-    registry = DemoRegistry(lambda: backend, clock=Clock(), press_wait=0.05)
+    registry = DemoRegistry(lambda: backend, Policy(), clock=Clock(), press_wait=0.05)
     talk = created(registry, A)
     talk.turn(CustomerText("quiero yerba"))
     backend.hold = True
