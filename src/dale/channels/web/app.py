@@ -15,6 +15,7 @@ sink (O9); local mode sets no cookie and writes no transcript.
 """
 
 import logging
+import traceback
 from collections.abc import Callable
 from pathlib import Path
 
@@ -63,6 +64,13 @@ async def _unexpected(request: Request, error: Exception) -> Response:
     return error_response(WebErrorCode.INTERNAL_ERROR)
 
 
+async def _unexpected_in_demo(request: Request, error: Exception) -> Response:
+    """The type, the path and the frames, never the text, which may quote the customer's (O9)."""
+    frames = "".join(traceback.format_tb(error.__traceback__))
+    log.error("unexpected %s on %s\n%s", type(error).__name__, request.url.path, frames)
+    return error_response(WebErrorCode.INTERNAL_ERROR)
+
+
 def build_api(
     ready: Ready,
     page: Path | None,
@@ -80,7 +88,7 @@ def build_api(
         exception_handlers={
             HTTPException: _http_error,
             RequestValidationError: _invalid,
-            Exception: _unexpected,
+            Exception: _unexpected if demo is None else _unexpected_in_demo,
         },
     )
 

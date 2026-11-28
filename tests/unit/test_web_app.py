@@ -34,6 +34,7 @@ from dale.channels.web.conversations import PRESS_WAIT, InMemoryRegistry
 from dale.channels.web.demo import NOTICE
 from dale.channels.web.guard import RequestGuard
 from dale.channels.web.registry import DemoRegistry
+from dale.channels.web.request_log import RequestLog
 from dale.erp_sim.public import ErpFacade, SessionCustomer
 from dale.shared.errors import ErrorCode, Failure, Ok, Result
 from dale.shared.ids import CompanyId, CustomerId
@@ -443,7 +444,8 @@ def test_demo_mode_serves_a_demo_registry_with_the_notice_and_the_secret(
     [(found, demo, key, sink)] = built
     assert isinstance(found, DemoRegistry) and (demo, key) == (NOTICE, b"k" * 32)
     assert isinstance(sink, web_demo.Transcripts) and sink.failures == 0  # O9, log D103
-    assert len(FakeServer.started) == 1
+    [config] = FakeServer.started  # the request log line is outermost (design §12, log D105)
+    assert isinstance(config.app, RequestLog) and config.app._cost is web_demo.cost_of
     [kwargs] = asked  # production counts with the daily SQL counters (log D100)
     assert "counters" not in kwargs
     assert inspect.signature(real).parameters["counters"].default is None

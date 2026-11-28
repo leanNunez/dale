@@ -38,6 +38,7 @@ from dale.channels.web.conversations import (
 from dale.channels.web.demo import VISITOR_KEY, Notice, TranscriptSink, Visitor
 from dale.channels.web.errors import WebErrorCode, status_for
 from dale.channels.web.guard import error_envelope
+from dale.channels.web.request_log import note
 from dale.shared.customer_input import CustomerText
 from dale.shared.errors import ErrorCode
 
@@ -148,6 +149,7 @@ def _answer(
         try:
             reply = run(talk)
             used = reply.usage
+            note(usage=used)  # for the request's log line (design §12)
             body = reply.envelope.model_dump_json()
             saved = reply.envelope
         except PydanticSerializationError as error:  # its text is the customer's: never logged
