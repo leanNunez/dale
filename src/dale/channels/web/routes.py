@@ -5,14 +5,17 @@ status of the error code it carries. A command is validated by its contract mode
 handler runs, so a body with a missing, wrong or unknown field (a client total, a customer or
 company id) executes nothing. The customer is the one the host was started for: no route takes
 it from the page. `SendMessage` becomes only `CustomerText`, so typed text, "dale" included,
-reaches the model and never a confirm (S6.2); only `/confirm` presses.
+reaches the model and never a confirm (S6.2); only `/confirm` presses. Every route hands the
+registry the visitor the session layer put in the request's state, `None` in local mode. From
+slice 9d the create route also parses `StartConversation` in demo mode (step 4, log D78); every
+other demo step comes from the registry.
 """
 
 import logging
 from collections.abc import Callable, Mapping
 from uuid import UUID
 
-from fastapi import FastAPI, Response
+from fastapi import FastAPI, Request, Response
 from pydantic_core import PydanticSerializationError
 
 from dale.channels.web.contract import CancelProposal, PressDale, ResponseEnvelope, SendMessage
@@ -22,6 +25,7 @@ from dale.channels.web.conversations import (
     Reply,
     WebConversation,
 )
+from dale.channels.web.demo import VISITOR_KEY, Visitor
 from dale.channels.web.errors import WebErrorCode, status_for
 from dale.channels.web.guard import error_envelope
 from dale.shared.customer_input import CustomerText
@@ -49,49 +53,64 @@ def add_routes(api: FastAPI, registry: ConversationRegistry) -> None:
     verifier all block (D12)."""
 
     @api.post("/v1/conversations")
-    def create() -> Response:
+    def create(request: Request) -> Response:
         """A new conversation for the fixed customer; any body is ignored (S14.2)."""
         try:
-            talk = registry.create()
+            talk = registry.create(_visitor(request))
         except BackendUnavailableError as error:
             return error_response(error.code)
+        if not isinstance(talk, WebConversation):
+            return error_response(talk)
         new = ResponseEnvelope(
             conversation_id=talk.id, seq=0, events=(), pending_proposal_id=None, error=None
         )
         return envelope_response(new, 201)
 
     @api.post(f"{CONVERSATION}/messages")
-    def message(conversation_id: UUID, command: SendMessage) -> Response:
+    def message(conversation_id: UUID, command: SendMessage, request: Request) -> Response:
         said = CustomerText(command.text)
-        return _answer(registry, conversation_id, lambda talk: talk.turn(said))
+        return _answer(registry, conversation_id, request, lambda talk: talk.turn(said))
 
     @api.post(f"{CONVERSATION}/confirm")
-    def confirm(conversation_id: UUID, command: PressDale) -> Response:
+    def confirm(conversation_id: UUID, command: PressDale, request: Request) -> Response:
         """The Dale button, and the only route that can reach `ConfirmProposal` (S2.1): the press
         carries only the id, the gate confirms only the pending one, and the order is built from
         the stored proposal (S7.4)."""
-        return _answer(registry, conversation_id, lambda talk: talk.press(command.proposal_id))
+        proposal = command.proposal_id
+        return _answer(registry, conversation_id, request, lambda talk: talk.press(proposal))
 
     @api.post(f"{CONVERSATION}/cancel")
-    def cancel(conversation_id: UUID, command: CancelProposal) -> Response:
+    def cancel(conversation_id: UUID, command: CancelProposal, request: Request) -> Response:
         """Clears the pending proposal only; the database is not touched (S7.6)."""
-        return _answer(registry, conversation_id, lambda talk: talk.cancel(command.proposal_id))
+        proposal = command.proposal_id
+        return _answer(registry, conversation_id, request, lambda talk: talk.cancel(proposal))
+
+
+def _visitor(request: Request) -> Visitor | None:
+    """The session layer's visitor; local mode has no layer, so none. A registry that needs one
+    refuses `None` (DemoRegistry, log D77)."""
+    found = getattr(request.state, VISITOR_KEY, None)
+    return found if isinstance(found, Visitor) else None
 
 
 def _answer(
-    registry: ConversationRegistry, conversation_id: UUID, run: Callable[[WebConversation], Reply]
+    registry: ConversationRegistry,
+    conversation_id: UUID,
+    request: Request,
+    run: Callable[[WebConversation], Reply],
 ) -> Response:
-    """An id this host does not hold, one from before a restart included, is not found (S17.2).
-    The reply is serialized before it is sent: one that cannot be withdraws its pending proposal,
-    which the customer never saw, and answers `internal_error` (B66)."""
-    talk = registry.get(conversation_id)
-    if talk is None:
-        return error_response(WebErrorCode.CONVERSATION_NOT_FOUND)
-    reply = run(talk)
-    try:
-        body = reply.envelope.model_dump_json()
-    except PydanticSerializationError as error:  # its text is the customer's: never logged
-        talk.withdraw(reply.envelope.pending_proposal_id)
-        log.error("reply of conversation %s not sent: %s", talk.id, type(error).__name__)
-        return error_response(WebErrorCode.INTERNAL_ERROR)
+    """The registry's code answers an id it refuses: one this host does not hold, one from before
+    a restart included, is not found (S17.2). The request runs and is serialized inside `using`,
+    before it is sent: a reply that cannot be withdraws its pending proposal, which the customer
+    never saw, and answers `internal_error` (B66)."""
+    with registry.using(conversation_id, _visitor(request)) as talk:
+        if not isinstance(talk, WebConversation):
+            return error_response(talk)
+        reply = run(talk)
+        try:
+            body = reply.envelope.model_dump_json()
+        except PydanticSerializationError as error:  # its text is the customer's: never logged
+            talk.withdraw(reply.envelope.pending_proposal_id)
+            log.error("reply of conversation %s not sent: %s", talk.id, type(error).__name__)
+            return error_response(WebErrorCode.INTERNAL_ERROR)
     return Response(body, status_code=reply.status, media_type="application/json")

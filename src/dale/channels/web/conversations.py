@@ -17,7 +17,7 @@ request can wait on another in a cycle; `withdraw` waits for (2) holding nothing
 
 import threading
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from typing import Final, Protocol
 from uuid import UUID, uuid4
@@ -40,6 +40,7 @@ from dale.channels.web.contract import (
     VerdictIssuedEvent,
     WebEvent,
 )
+from dale.channels.web.demo import Visitor
 from dale.channels.web.errors import WebErrorCode, message_for, status_for
 from dale.shared.customer_input import CustomerText, Key, KeyPress
 from dale.shared.errors import ErrorCode
@@ -332,18 +333,30 @@ def _reply(
 
 
 class ConversationRegistry(Protocol):
-    """Where conversations live (W17): in memory in v0.2, at most one live per host (B65); v0.3
-    puts a persistent store, the cookie, the limits and a customer per visitor behind this port.
+    """Where conversations live (W17, DD43): in memory in v0.2, at most one live per host (B65);
+    demo mode puts caps, an idle TTL, ownership and tombstones behind this port (`registry.py`).
+
+    `visitor` is the session layer's (`request.state.visitor`), `None` in local mode, which has
+    no session. `create` answers a conversation or the code refusing it. `using` lends a
+    conversation until the reply is built, or yields the code refusing it (`conversation_not_found`
+    for an unknown, retired or another session's id); the request runs inside the block, so a
+    registry can count it in flight until it ends, and never keeps the conversation after it.
+    Routes reach a conversation only through `using`, so no route can skip its checks. Demo mode
+    adds `demo_reset` (a tombstone), `demo_paused` (draining or paused), and `demo_busy` or
+    `rate_limited` (caps and limits); `DemoRegistry.create` counts itself in flight for the
+    whole build (slice 9c).
 
     It returns the live in-process `WebConversation`, which owns the locks and the backend. A
     persistent store must therefore keep exactly one live object per conversation id in the
     process (for example an in-memory map over a write-through store) and persist the pending
     id, the seq, the transcript and the settled replies whenever they change. Restoring a
-    conversation after a restart is v0.3 work (B54)."""
+    conversation after a restart is out of scope (B54)."""
 
-    def create(self) -> WebConversation: ...
+    def create(self, visitor: Visitor | None = None) -> WebConversation | Code: ...
 
-    def get(self, conversation_id: UUID) -> WebConversation | None: ...
+    def using(
+        self, conversation_id: UUID, visitor: Visitor | None = None
+    ) -> AbstractContextManager[WebConversation | Code]: ...
 
 
 class InMemoryRegistry:
@@ -352,8 +365,8 @@ class InMemoryRegistry:
     judges that customer's orders received since the conversation started, so two live
     conversations would see each other's orders. `create` retires every earlier conversation:
     its id is then not found on every route, and a turn or press already running on it finishes
-    normally, since retiring only removes it from the table. v0.3 gives each visitor its own
-    customer."""
+    normally, since retiring only removes it from the table. It ignores `visitor` (local mode
+    passes none); demo mode gives each visitor its own customer through `DemoRegistry`."""
 
     def __init__(
         self,
@@ -365,7 +378,7 @@ class InMemoryRegistry:
         self._conversations: dict[UUID, WebConversation] = {}
         self._mutex = threading.Lock()  # guards the table only; never held while building
 
-    def create(self) -> WebConversation:
+    def create(self, visitor: Visitor | None = None) -> WebConversation:
         conversation = WebConversation(self._ids(), self._backend(), PressLocks(self._wait))
         with self._mutex:
             self._conversations = {conversation.id: conversation}  # earlier ones retired
@@ -374,3 +387,10 @@ class InMemoryRegistry:
     def get(self, conversation_id: UUID) -> WebConversation | None:
         with self._mutex:
             return self._conversations.get(conversation_id)
+
+    @contextmanager
+    def using(
+        self, conversation_id: UUID, visitor: Visitor | None = None
+    ) -> Iterator[WebConversation | Code]:
+        found = self.get(conversation_id)
+        yield WebErrorCode.CONVERSATION_NOT_FOUND if found is None else found
