@@ -1,4 +1,4 @@
-"""The demo registry (W17, O2, O11; DD43; design §4; log D66, D72, D77-D83, D85-D87): many live
+"""The demo registry (W17, O2, O3, O11; DD43; design §4; log D66, D72, D77-D89): many live
 conversations, each owned by the session that created it, behind the `ConversationRegistry`
 port.
 
@@ -21,6 +21,11 @@ port.
   answers `demo_reset` and another session's id `conversation_not_found`; log D86) until
   `reopen`. `wait_idle` waits until nothing is in flight; `end_all` refuses unless a drain is in
   progress and nothing is in flight, so no reseed can follow it under a live request (log D85).
+- **Policy** (design §4 steps 6 and 8; log D78, D88, D89). `DemoPolicy.admit` (the control
+  state, the scheduler, the spend room) is read before every request and create, and its answer
+  counts after step 5, so a foreign probe still learns nothing; a create then checks the cap,
+  reserves its slot and asks `count_create` last, releasing the slot when it refuses. A policy
+  that raises is `demo_paused` (fail closed).
 - **Tombstones.** `end_all` (the nightly reset, O11) turns every live conversation into a
   tombstone that answers `demo_reset` to its owner and `conversation_not_found` to anyone else
   (log D81). The newest `TOMBSTONES` are kept until restart; the oldest goes first.
@@ -30,10 +35,12 @@ the drain flag, and none is read or written outside it. Admission checks the fla
 request in one hold, and a create commits in the hold that uncounts its build, so nothing slips
 past `begin_drain` and `wait_idle` never returns true before a pending build is live (log D87).
 It is never held while a conversation is lent (the request runs with it free, so the
-conversation lock is never taken under it) nor while a backend is built: `create` reserves a
-slot under it, builds outside it, then commits or releases the slot under it (log D79).
+conversation lock is never taken under it), while the policy reads (a database round trip in
+production), nor while a backend is built: `create` reserves a slot under it, counts and builds
+outside it, then commits or releases the slot under it (log D79, D88).
 """
 
+import logging
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -50,12 +57,13 @@ from dale.channels.web.conversations import (
     WebBackend,
     WebConversation,
 )
-from dale.channels.web.demo import Visitor
+from dale.channels.web.demo import DemoPolicy, Visitor
 from dale.channels.web.errors import WebErrorCode
 
 LIVE: Final = 10  # live conversations (W17 default)
 IDLE_TTL: Final = 30 * 60.0  # seconds with no request of the owner (W17 default)
 TOMBSTONES: Final = 10_000  # ids ended by a reset that still answer `demo_reset` (design §4)
+log = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -70,6 +78,7 @@ class DemoRegistry:
     def __init__(
         self,
         backend: Callable[[], WebBackend],
+        policy: DemoPolicy,
         clock: Callable[[], float] = time.monotonic,
         live: int = LIVE,
         idle_ttl: float = IDLE_TTL,
@@ -78,6 +87,7 @@ class DemoRegistry:
         press_wait: float = PRESS_WAIT,
     ) -> None:
         self._backend, self._clock, self._ids, self._wait = backend, clock, ids, press_wait
+        self._policy = policy
         self._cap, self._ttl, self._keep = live, idle_ttl, tombstones
         self._mutex = threading.Condition(threading.Lock())
         self._live: dict[UUID, _Entry] = {}
@@ -87,24 +97,31 @@ class DemoRegistry:
         self._draining = False
 
     def create(self, visitor: Visitor | None = None) -> WebConversation | Code:
-        """A new conversation owned by `visitor`'s session, or the code refusing it. A backend
-        that raises (`BackendUnavailableError` included) releases the slot and propagates."""
+        """A new conversation owned by `visitor`'s session, or the code refusing it: design §4
+        steps 6 (the policy, then the drain flag), 7 (the cap, reserving a slot), 8 (the daily
+        counters, last) and 9 (the build). A refusal or a raise after the reservation releases
+        the slot; a backend that raises (`BackendUnavailableError` included) propagates."""
         if visitor is None:
             return WebErrorCode.INVALID_REQUEST
+        if (refused := self._ask(self._policy.admit)) is not None:  # 6, with the mutex free
+            return refused
         with self._mutex:
             if self._draining:
                 return WebErrorCode.DEMO_PAUSED
             self._sweep()
-            if len(self._live) + self._building >= self._cap:
+            if len(self._live) + self._building >= self._cap:  # 7
                 return WebErrorCode.DEMO_BUSY
             self._building += 1
         try:
-            conversation = WebConversation(self._ids(), self._backend(), PressLocks(self._wait))
+            refused = self._ask(lambda: self._policy.count_create(visitor))  # 8, mutex free
+            if refused is None:  # 9
+                conversation = WebConversation(self._ids(), self._backend(), PressLocks(self._wait))
         except BaseException:
-            with self._mutex:
-                self._building -= 1
-                self._mutex.notify_all()
+            self._release()
             raise
+        if refused is not None:
+            self._release()
+            return refused
         with self._mutex:  # commits in the same hold that uncounts it, so a drain sees it live
             self._building -= 1
             self._mutex.notify_all()
@@ -117,8 +134,11 @@ class DemoRegistry:
     def using(
         self, conversation_id: UUID, visitor: Visitor | None = None
     ) -> Iterator[WebConversation | Code]:
+        # Step 6's read runs before the hold, with the mutex free; its answer counts only once
+        # step 5 has passed, so step 5's answers come first (log D86, D88).
+        policy = None if visitor is None else self._ask(self._policy.admit)
         with self._mutex:
-            found = self._admit(conversation_id, visitor)
+            found = self._admit(conversation_id, visitor, policy)
         if not isinstance(found, _Entry):
             yield found
             return
@@ -169,13 +189,18 @@ class DemoRegistry:
             self._sweep()
             return len(self._live)
 
-    def _admit(self, conversation_id: UUID, visitor: Visitor | None) -> _Entry | Code:
-        """Steps 5 and 6 (the drain flag) of design §4, under the mutex; counts what it lends."""
+    def _admit(
+        self, conversation_id: UUID, visitor: Visitor | None, policy: Code | None
+    ) -> _Entry | Code:
+        """Steps 5 and 6 (the policy's answer, then the drain flag) of design §4, under the
+        mutex; counts what it lends."""
         if visitor is None:
             return WebErrorCode.CONVERSATION_NOT_FOUND
         self._sweep()
         entry = self._live.get(conversation_id)
         if entry is not None and self._owns(entry.owner, visitor):
+            if policy is not None:  # a refused request touches nothing and counts nothing
+                return policy
             if self._draining:  # step 6, in the same hold that counts the request
                 return WebErrorCode.DEMO_PAUSED
             entry.last_seen = self._clock()  # lending is a touch (log D83)
@@ -186,6 +211,21 @@ class DemoRegistry:
         if owner is not None and self._owns(owner, visitor):
             return WebErrorCode.DEMO_RESET
         return WebErrorCode.CONVERSATION_NOT_FOUND
+
+    def _ask(self, check: Callable[[], WebErrorCode | None]) -> WebErrorCode | None:
+        """A policy check, called with the mutex free. A raise is a state that cannot be read:
+        `demo_paused`, fail closed (O3, O5; log D89)."""
+        try:
+            return check()
+        except Exception as error:
+            log.warning("demo policy check failed: %s", type(error).__name__)
+            return WebErrorCode.DEMO_PAUSED
+
+    def _release(self) -> None:
+        """Frees a reserved slot that will not commit, waking a `wait_idle`."""
+        with self._mutex:
+            self._building -= 1
+            self._mutex.notify_all()
 
     def _sweep(self) -> None:
         """Under the mutex."""

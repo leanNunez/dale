@@ -1,4 +1,5 @@
-"""What demo mode shares with the page (DD42, DD43): the notice and the visitor.
+"""What demo mode shares with the page and the composition root (DD42, DD43): the notice, the
+visitor and the policy port.
 
 `NOTICE.version` names the banner and privacy wording the visitor accepts; a wording change bumps
 it and regenerates `contracts/v1/notice.json` (the schema generator writes it from this
@@ -7,7 +8,9 @@ start when its setting differs (slice 9e).
 """
 
 from dataclasses import dataclass, field
-from typing import Final
+from typing import Final, Protocol
+
+from dale.channels.web.errors import WebErrorCode
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,3 +32,21 @@ class Visitor:
 
     session_hash: bytes = field(repr=False)
     client_ip: str = field(repr=False)
+
+
+class DemoPolicy(Protocol):
+    """The demo checks that read state outside the registry (design §4; log D78, D88): step 6
+    and the daily counters of step 8, which slice 9e and slice 10 back with the database.
+    `DemoRegistry` calls them with its mutex free. Each answers `None` to let the request on, or
+    the code refusing it; a raise is a state that cannot be read, which the registry answers
+    with `demo_paused` (fail closed, O3, O5; log D89)."""
+
+    def admit(self) -> WebErrorCode | None:
+        """Step 6: the control state readable and not paused, the scheduler alive, and room in
+        today's spend for the reference request (DD38). Read before every request and create."""
+        ...
+
+    def count_create(self, visitor: Visitor) -> WebErrorCode | None:
+        """Step 8 of a create, last before the build: the session and the IP conversations of
+        the day, in one transaction, so a refusal consumes neither (DD37)."""
+        ...
