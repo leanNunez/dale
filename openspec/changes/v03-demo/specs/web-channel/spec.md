@@ -64,6 +64,16 @@ Responses MUST NOT expose stack traces, exception text, another conversation's d
 - **S11.4 v0.3 codes** Given each code in the table, then it has one fixed HTTP status and a Spanish message, and it never appears in a shown event.
 - **S11.5 No foreign usage (negative)** Given a `rate_limited` response, then it carries no count, session or IP of any other visitor.
 
+### W13. Verifier after every press
+
+After every press (including a failed one) and after a turn that showed `OrderConfirmed`, the host MUST run the verifier and MUST return the verdict in the same response as the outcome, as a `VerdictIssued` event. A verifier failure or timeout MUST be returned as an `unverifiable` verdict, never as success. The request timeout MUST exceed the verifier timeout. In demo mode, a press refused before the brain MUST NOT run the verifier: a press of an id that is not the pending proposal answers its notice (`proposal_not_found` or `proposal_not_pending`) with no `VerdictIssued`, since nothing reached the brain or the database, and a press the demo limits refuse (`rate_limited`, `demo_paused` and the other refusals of `demo-operations` O3 and O5) answers its code with no event. Local mode keeps the verdict on every press (S13.2) (amended 2026-11-28, log D111).
+(Previously: the verifier ran after every press in both modes, a press of an id that is not pending included, so each visitor press could spawn a verifier process.)
+
+- **S13.1 Verdict with outcome** Given a successful press, then the response contains the confirmation event and a `VerdictIssued` event for that order.
+- **S13.2 Failed press** Given a rejected press, then the response still contains a `VerdictIssued` event; in local mode a press of an id that is not pending does too.
+- **S13.3 Verifier failure (negative)** Given the verifier times out or crashes, then the verdict is `unverifiable` and the page does not show the order as verified.
+- **S13.4 Demo press refused before the brain (negative)** (added 2026-11-28, log D111) Given demo mode, when a press names an id that is not pending, then the response holds its notice and no `VerdictIssued`, and no verifier runs.
+
 ### W14. Bound customer per conversation
 
 In demo mode each conversation MUST be bound to a new visitor customer of Distribuidora El Hornero, created by the host for that conversation only, with a server-generated ID and the zone and business rules of a template customer named by a required setting with no default (log D33; the deploy environment sets `C-001`, a seeded customer in zone Centro). A visitor customer MUST NOT be bound to more than one conversation. If the visitor customer cannot be created, the conversation MUST NOT be created and MUST NOT fall back to a shared or fixed customer. In local mode each conversation MUST be bound to the one fixed seeded customer chosen by the host, as in v0.2. In both modes the command and resource surface MUST NOT accept a customer or company identifier from the page. The verifier's run scope (`verified-order` R11) is unchanged.
@@ -80,7 +90,7 @@ In demo mode each conversation MUST be bound to a new visitor customer of Distri
 
 The conversation registry MUST sit behind a port with an in-memory implementation. The Host/Origin allow-list MUST be configuration. Conversation state is lost on restart.
 
-In demo mode the registry MUST hold many live conversations, up to a cap (setting, default 10). A request to create a conversation above the cap MUST be rejected with `demo_busy` and MUST NOT end any live conversation. A conversation with no request for the idle TTL (setting, default 30 minutes) MUST be ended, freeing its slot, and its ID MUST then be rejected with `conversation_not_found`. A conversation with a request in flight MUST NOT be ended by the TTL before that request ends.
+In demo mode the registry MUST hold many live conversations, up to a cap (setting, default 10). A request to create a conversation above the cap MUST be rejected with `demo_busy` and MUST NOT end any live conversation. A conversation with no request for the idle TTL (setting, default 30 minutes) MUST be ended, freeing its slot, and its ID MUST then be rejected with `conversation_not_found`. A conversation with a request in flight MUST NOT be ended by the TTL before that request ends. Only a turn or a press the limits admit counts as a request for the idle TTL: a request refused by a limit (`rate_limited`, `demo_busy`, `conversation_busy`, `demo_paused`) and a cancel MUST NOT extend it. A conversation MUST also be ended once it is older than its lifetime (setting `DALE_DEMO_CONVERSATION_LIFETIME_MINUTES`, default 120 minutes, counted from its create), as an idle one is (`conversation_not_found`, not `demo_reset`), but never while a request is in flight: the first sweep after that request ends it (added 2026-11-28, log D123).
 
 In local mode the host MUST run with v0.2 behavior: one fixed customer, one live conversation (a new one retires the earlier one), no session, no limits, no spend accounting and no control row.
 (Previously: one live conversation per host, and "no v0.3 feature MAY be required to run v0.2".)
@@ -90,6 +100,8 @@ In local mode the host MUST run with v0.2 behavior: one fixed customer, one live
 - **S17.3 Cap** Given demo mode and 10 live conversations, when an 11th is requested, then it gets `demo_busy` and the 10 stay live.
 - **S17.4 Idle TTL** Given demo mode and a fake clock, when a conversation has had no request for 30 minutes, then its ID gets `conversation_not_found` and a new conversation can take its slot; at 29 minutes it is still live.
 - **S17.5 In flight not expired** Given a turn running when the TTL elapses, then the turn completes and its response is returned.
+- **S17.7 Lifetime** (added 2026-11-28, log D123) Given demo mode and a fake clock, when a conversation with an admitted request every 20 minutes is older than its lifetime of 120 minutes and nothing of it is in flight, then the next sweep ends it and its ID gets `conversation_not_found`; a request still running at 120 minutes completes, and the first sweep after it ends the conversation.
+- **S17.8 A refused request is not a touch (negative)** (added 2026-11-28, log D123) Given demo mode and a fake clock, when a conversation's only requests are presses past the press cap, turns its limits refuse or cancels, one every 29 minutes, then it is ended by the idle TTL 30 minutes after its last admitted request (or its create), and its ID gets `conversation_not_found`.
 - **S17.6 Local mode unchanged** Given local mode, then the v0.2 web tests pass without changed expectations, and creating a second conversation retires the first.
 
 ## ADDED Requirements
@@ -108,4 +120,4 @@ None.
 
 ## Unchanged requirements
 
-W1, W2, W3, W4, W6, W7, W9, W10, W12, W13, W15, W16 and W18 stay exactly as in the base spec. In particular the app still binds only to `127.0.0.1` (W1), the resource surface gains no route (W2; the privacy page is static page content, not an API resource), and only the Dale button confirms (W6).
+W1, W2, W3, W4, W6, W7, W9, W10, W12, W15, W16 and W18 stay exactly (W13 is modified for demo mode, 2026-11-28, log D111) as in the base spec. In particular the app still binds only to `127.0.0.1` (W1), the resource surface gains no route (W2; the privacy page is static page content, not an API resource), and only the Dale button confirms (W6).
