@@ -6,7 +6,7 @@ import inspect
 import re
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import ClassVar, NoReturn, cast
+from typing import Any, ClassVar, NoReturn, cast
 from uuid import UUID
 
 import pytest
@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from starlette.testclient import TestClient
 from starlette.types import ASGIApp
 
-from dale.apps import compose, web
+from dale.apps import compose, web, web_demo
 from dale.apps.demo import settings as demo_settings
 from dale.apps.verifier_runner import (
     TIMEOUT_SECONDS,
@@ -26,10 +26,13 @@ from dale.apps.verifier_runner import (
     VerifierVerdict,
     unverifiable,
 )
+from dale.channels.web import app as app_module
 from dale.channels.web import guard
 from dale.channels.web.app import create_app
 from dale.channels.web.conversations import PRESS_WAIT, InMemoryRegistry
+from dale.channels.web.demo import NOTICE
 from dale.channels.web.guard import RequestGuard
+from dale.channels.web.registry import DemoRegistry
 from dale.erp_sim.public import ErpFacade, SessionCustomer
 from dale.shared.errors import ErrorCode, Failure, Ok, Result
 from dale.shared.ids import CompanyId, CustomerId
@@ -326,13 +329,31 @@ def test_local_mode_reads_no_demo_setting(monkeypatch: pytest.MonkeyPatch) -> No
         raise AssertionError("a demo setting was read in local mode")
 
     monkeypatch.setattr(demo_settings, "parse", never)
+    for name in ("SqlControl", "SqlSpendLedger", "registry"):  # no control, ledger or session
+        monkeypatch.setattr(web_demo, name, never)
+    monkeypatch.setattr(app_module, "SessionLayer", never)
     for name, value in {**REQUIRED, "DALE_DEMO_DAILY_CAP_USD": "x"}.items():
         monkeypatch.setenv(name, value)
     monkeypatch.delenv("DALE_WEB_MODE", raising=False)
     monkeypatch.setattr(uvicorn, "Server", FakeServer)
     FakeServer.started.clear()
+    built = served(monkeypatch)
     assert web.main([], erp=lambda engine: cast(ErpFacade, FakeErp())) == 0
     assert len(FakeServer.started) == 1
+    [(registry, demo, key)] = built
+    assert isinstance(registry, InMemoryRegistry) and (demo, key) == (None, None)
+
+
+def served(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, object, object]]:
+    """What `main` hands `create_app`: the registry, the notice and the session key."""
+    built: list[tuple[object, object, object]] = []
+
+    def recorded(*args: Any) -> ASGIApp:
+        built.append((args[3], *args[4:6]))
+        return create_app(*args)
+
+    monkeypatch.setattr(web, "create_app", recorded)
+    return built
 
 
 @pytest.mark.parametrize(
@@ -346,9 +367,10 @@ def test_local_mode_reads_no_demo_setting(monkeypatch: pytest.MonkeyPatch) -> No
         ),
         ({"DALE_WEB_PAGE_DIR": "/nonexistent/page"}, "DALE_WEB_PAGE_DIR must name a directory$"),
         ({"DALE_WEB_PAGE_DIR": ""}, "DALE_WEB_PAGE_DIR must name a directory$"),
-        ({}, "demo wiring not available$"),
+        ({"DALE_WEB_COMPANY": "otra"}, "DALE_WEB_COMPANY must be el-hornero in demo mode$"),
+        ({"DALE_DEMO_RETENTION_DAYS": "31"}, "DALE_DEMO_RETENTION_DAYS must be 30, the notice"),
     ],
-    ids=["contact", "cap", "drain", "page", "default page", "valid"],
+    ids=["contact", "cap", "drain", "page", "default page", "company", "retention"],
 )
 def test_demo_mode_exits_2_before_it_builds_anything(
     monkeypatch: pytest.MonkeyPatch,
@@ -369,6 +391,54 @@ def test_demo_mode_exits_2_before_it_builds_anything(
     err = capsys.readouterr().err
     assert re.match(error, err) and err.count("\n") == 1 and "k" * 32 not in err
     assert "/nonexistent" not in err and str(tmp_path) not in err
+
+
+def demo_env(monkeypatch: pytest.MonkeyPatch, page: Path, **change: str) -> None:
+    for name, value in {**REQUIRED, **DEMO, "DALE_WEB_PAGE_DIR": str(page), **change}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(uvicorn, "Server", FakeServer)
+    FakeServer.started.clear()
+
+
+def test_demo_mode_refuses_a_missing_template(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:  # S14.6
+    def never(*_: object, **__: object) -> NoReturn:
+        raise AssertionError("built with no template")
+
+    demo_env(monkeypatch, tmp_path, DALE_DEMO_TEMPLATE_CUSTOMER="C-999")
+    monkeypatch.setattr(web_demo, "registry", never)
+    assert web.main([], erp=lambda engine: cast(ErpFacade, FakeErp())) == 2
+    assert capsys.readouterr().err == "DALE_DEMO_TEMPLATE_CUSTOMER names no active customer\n"
+    assert FakeServer.started == []
+
+
+def test_demo_mode_serves_a_demo_registry_with_the_notice_and_the_secret(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:  # log D78, D94
+    def never(*_: object, **__: object) -> NoReturn:
+        raise AssertionError("a local piece was built in demo mode")
+
+    demo_env(monkeypatch, tmp_path)
+    for name in ("InMemoryRegistry", "backends"):
+        monkeypatch.setattr(web, name, never)
+    asked: list[dict[str, Any]] = []
+    real = web_demo.registry
+
+    def registry(*args: Any, **kwargs: Any) -> DemoRegistry:
+        asked.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(web_demo, "registry", registry)
+    built = served(monkeypatch)
+    assert web.main([], erp=lambda engine: cast(ErpFacade, FakeErp())) == 0
+    [(found, demo, key)] = built
+    assert isinstance(found, DemoRegistry) and (demo, key) == (NOTICE, b"k" * 32)
+    assert len(FakeServer.started) == 1
+    [kwargs] = asked  # production keeps the fail-closed counters until slice 10
+    assert "counters" not in kwargs
+    default = inspect.signature(real).parameters["counters"].default
+    assert default is web_demo.FAIL_CLOSED
 
 
 def test_an_unset_page_dir_keeps_v02_in_local_mode() -> None:
