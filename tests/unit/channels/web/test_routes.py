@@ -29,7 +29,7 @@ from dale.shared.shown_events import (
     ProposalSummary,
     SystemNotice,
 )
-from tests.unit.channels.web.test_conversations import (
+from tests.unit.channels.web.fakes import (
     DONE,
     HELLO,
     PID,

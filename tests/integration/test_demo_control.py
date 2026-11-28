@@ -23,17 +23,11 @@ from dale.apps.demo.control import (
 from dale.apps.demo.tables import control
 from dale.shared.clock import FrozenClock
 from tests.conftest import TEST_DB, admin_url, role_url
+from tests.integration.conftest import SEEDED, seed
 
 pytestmark = pytest.mark.integration
-SEEDED, NOW = datetime(2026, 11, 26, 12, tzinfo=UTC), datetime(2026, 11, 27, 12, tzinfo=UTC)
+NOW = datetime(2026, 11, 27, 12, tzinfo=UTC)
 INITIAL = ControlState(True, "initial", SEEDED)
-
-
-def seed(engines: dict[str, Engine]) -> None:
-    with engines["dale_owner"].begin() as conn:
-        conn.execute(sa.delete(control))
-        row = {"id": 1, "paused": True, "reason": "initial", "changed_at": SEEDED}
-        conn.execute(sa.insert(control).values(row))
 
 
 @pytest.fixture(autouse=True)

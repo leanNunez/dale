@@ -27,7 +27,7 @@ from dale.channels.web.guard import AllowList, RequestGuard
 from dale.channels.web.schema_gen import CONTRACT_DIR, SCHEMA_TYPES
 from dale.shared import shown_events
 from dale.shared.errors import ErrorCode
-from tests.unit.channels.web.test_conversations import FakeBackend
+from tests.unit.channels.web.fakes import FakeBackend
 
 PORT = 8000
 DEMO_CODES = {

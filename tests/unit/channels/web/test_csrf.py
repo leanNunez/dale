@@ -19,7 +19,7 @@ from dale.channels.web.demo import NOTICE
 from dale.channels.web.errors import WebErrorCode, status_for
 from dale.channels.web.guard import SAFE_METHODS
 from dale.channels.web.session import COOKIE
-from tests.unit.channels.web.test_conversations import FakeBackend
+from tests.unit.channels.web.fakes import FakeBackend
 from tests.unit.channels.web.test_guard import rejected
 from tests.unit.channels.web.test_session import (
     CHANGING,

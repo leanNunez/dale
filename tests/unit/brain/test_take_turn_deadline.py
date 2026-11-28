@@ -15,6 +15,7 @@ from dale.brain.application.take_turn import TakeTurn, TurnResult
 from dale.shared.customer_input import CustomerText
 from dale.shared.errors import ErrorCode, message_for
 from dale.shared.shown_events import OrderConfirmed, ProposalSummary, SystemNotice
+from tests.support.clocks import Clock
 from tests.unit.brain.fakes import SESSION, FakeConversations, FakeHandoffs, FakeProposals, tools
 from tests.unit.brain.test_loop import (
     PREPARE,
@@ -28,14 +29,6 @@ from tests.unit.brain.test_loop import (
 
 START, CALL_SECONDS, TURN_SECONDS = 1_000.0, 40.0, 90.0
 CUT = SystemNotice(ErrorCode.TURN_DEADLINE_EXCEEDED, message_for(ErrorCode.TURN_DEADLINE_EXCEEDED))
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = START
-
-    def __call__(self) -> float:
-        return self.now
 
 
 class TimedModel:
@@ -70,7 +63,7 @@ def turn(
 
 def test_a_turn_needing_four_calls_of_40_s_ends_at_90_s_with_no_order() -> None:
     """S9.3: the third call is cut at the deadline, the fourth is never asked for."""
-    clock = Clock()
+    clock = Clock(START)
     model = TimedModel(clock, SEARCH, PREPARE, SEARCH, says("Listo."))
     take, erp = turn(model, clock)
     done = take(CustomerText("quiero 20 colas"))
@@ -83,7 +76,7 @@ def test_a_turn_needing_four_calls_of_40_s_ends_at_90_s_with_no_order() -> None:
 
 
 def test_every_request_of_a_turn_carries_the_deadline_from_the_turn_start() -> None:
-    clock = Clock()
+    clock = Clock(START)
     model = TimedModel(clock, SEARCH, says("Hola."))
     take, _ = turn(model, clock)
     take(CustomerText("hola"))
@@ -98,7 +91,7 @@ def test_every_request_of_a_turn_carries_the_deadline_from_the_turn_start() -> N
 def test_no_call_starts_once_the_deadline_has_passed() -> None:
     """A call that ignores the deadline (or a slow tool round) uses it up: the check before the
     next call ends the turn without sending it."""
-    clock = Clock()
+    clock = Clock(START)
     model = TimedModel(clock, SEARCH, says("Listo."), honors=False)
     model.seconds = TURN_SECONDS + 1
     take, _ = turn(model, clock)
@@ -110,7 +103,7 @@ def test_no_call_starts_once_the_deadline_has_passed() -> None:
 
 def test_a_cut_turn_keeps_its_completed_exchanges_and_its_shown_summary() -> None:
     """v0.1 B75: the search and the prepare stay in the history; the next turn joins them."""
-    clock = Clock()
+    clock = Clock(START)
     model = TimedModel(clock, SEARCH, PREPARE, says("Ahí está."))
     take, _ = turn(model, clock)
     cut = take(CustomerText("quiero 20 colas"))
@@ -144,13 +137,13 @@ def test_a_deadline_error_is_its_own_code_and_other_model_errors_are_unchanged(
         def complete(self, request: ModelRequest) -> ModelResponse:
             raise error
 
-    done: TurnResult = turn(Failing(), Clock())[0](CustomerText("hola"))
+    done: TurnResult = turn(Failing(), Clock(START))[0](CustomerText("hola"))
     assert done.failure is code and done.shown == (SystemNotice(code, message_for(code)),)
 
 
 def test_with_no_turn_seconds_there_is_no_deadline_and_no_check() -> None:
     """The eval harness and v0.2 callers: requests carry none, and a slow call ends nothing."""
-    clock = Clock()
+    clock = Clock(START)
     model = TimedModel(clock, SEARCH, says("Hola."))
     model.seconds = 10_000
     take, _ = turn(model, clock, None)

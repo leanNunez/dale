@@ -10,7 +10,7 @@ from starlette.testclient import TestClient
 from dale.brain.application.take_turn import ToolCallTrace
 from dale.shared.customer_input import Key, KeyPress
 from dale.shared.shown_events import AssistantText
-from tests.unit.channels.web.test_conversations import (
+from tests.unit.channels.web.fakes import (
     DONE,
     HELLO,
     PID,

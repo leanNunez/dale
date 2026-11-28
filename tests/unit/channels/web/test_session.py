@@ -22,7 +22,7 @@ from dale.channels.web.demo import NOTICE, VISITOR_KEY, Visitor
 from dale.channels.web.errors import WebErrorCode
 from dale.channels.web.guard import AllowList, RequestGuard
 from dale.channels.web.session import COOKIE, SessionLayer
-from tests.unit.channels.web.test_conversations import HELLO, PID, FakeBackend, said
+from tests.unit.channels.web.fakes import HELLO, PID, FakeBackend, said
 from tests.unit.channels.web.test_guard import rejected
 
 PORT = 8000

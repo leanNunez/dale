@@ -17,20 +17,13 @@ from dale.brain.application.model_port import (
     parse_response,
 )
 from dale.brain.infrastructure import anthropic_model as live
+from tests.support.clocks import Clock
 from tests.unit.brain.test_model_port import SEARCH, message
 
 URL = "https://api.invalid/v1/messages"
 RAW = message(SEARCH)
 REPLY = Message.model_validate(RAW)
 HANG = object()  # an attempt that never answers
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = 0.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 def status(code: int, **headers: str) -> anthropic.APIStatusError:
@@ -74,7 +67,7 @@ class FakeClient:
 
 class Run:
     def __init__(self, *outcomes: Any, left: float | None = 30.0, seconds: float = 2.0) -> None:
-        self.clock, self.waits = Clock(), list[float]()
+        self.clock, self.waits = Clock(0.0), list[float]()
         self.client = FakeClient(self.clock, *outcomes, seconds=seconds)
         deadline = None if left is None else Deadline.after(left, self.clock)
         self.request = ModelRequest((), (), ({"role": "user"},), deadline)

@@ -4,9 +4,8 @@ past the cap; settling replaces the reservation with the cost; every failure ref
 
 import json
 import threading
-import time
 from collections.abc import Iterator
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any
 
 import pytest
@@ -31,25 +30,17 @@ from dale.brain.application.model_port import (
     Usage,
 )
 from dale.brain.infrastructure.anthropic_model import AnthropicModel
-from tests.conftest import TEST_DB, admin_url, role_url
+from tests.conftest import role_url
+from tests.integration.conftest import waiting_on_a_lock
+from tests.support.clocks import MIDNIGHT, Clock, Frozen
 from tests.unit.brain.test_anthropic_retry import REPLY, FakeClient, status
-from tests.unit.brain.test_anthropic_retry import Clock as Monotonic
 
 pytestmark = pytest.mark.integration
-MIDNIGHT = datetime(2026, 11, 27, 3, 0, tzinfo=UTC)  # 00:00 of 2026-11-27 in Buenos Aires
 DAY, EVE = date(2026, 11, 27), date(2026, 11, 26)
 SETTINGS, REQUEST = MODEL_SETTINGS, reference_request("El Hornero")
 ONE = reserve_micros(REQUEST, SETTINGS.max_tokens, PRICES[SETTINGS.model])
 USED = Usage(3_000, 200, 0, 9_000)
 COST = cost_micros(USED, PRICES[SETTINGS.model])
-
-
-class Frozen:
-    def __init__(self, at: datetime = MIDNIGHT + timedelta(hours=12)) -> None:
-        self.at = at
-
-    def now(self) -> datetime:
-        return self.at
 
 
 @pytest.fixture
@@ -79,7 +70,7 @@ def rows(engine: Engine) -> list[Any]:
 
 
 def model(ledger: SqlSpendLedger, *outcomes: Any) -> tuple[AnthropicModel, FakeClient]:
-    client = FakeClient(Monotonic(), *outcomes)
+    client = FakeClient(Clock(0.0), *outcomes)
     return AnthropicModel(client, gate=ledger, sleep=lambda s: None), client  # type: ignore[arg-type]
 
 
@@ -127,23 +118,6 @@ def test_a_restarted_host_sees_the_committed_spend(db: Engine) -> None:  # S4.3
         restarted.dispose()
 
 
-def _waiting_on_a_lock(count: int) -> None:
-    admin = create_engine(admin_url().set(database=TEST_DB))
-    query = sa.text(
-        "SELECT count(*) FROM pg_stat_activity"
-        " WHERE usename = 'dale_app' AND wait_event_type = 'Lock'"
-    )
-    try:
-        for _ in range(200):
-            with admin.connect() as conn:
-                if conn.scalar(query) == count:
-                    return
-            time.sleep(0.025)
-        raise AssertionError(f"{count} attempts never waited on the ledger row together")
-    finally:
-        admin.dispose()
-
-
 @pytest.mark.parametrize("day_exists", [True, False])
 def test_two_attempts_at_once_with_room_for_one_admit_exactly_one(  # S4.4
     db: Engine, engines: dict[str, Engine], day_exists: bool
@@ -163,7 +137,7 @@ def test_two_attempts_at_once_with_room_for_one_admit_exactly_one(  # S4.4
         ]
         for thread in threads:
             thread.start()
-        _waiting_on_a_lock(2)  # both are inside their reservation, neither has decided
+        waiting_on_a_lock(2)  # both are inside their reservation, neither has decided
         holder.rollback()  # the new row never existed: both race to create it
     for thread in threads:
         thread.join(10)

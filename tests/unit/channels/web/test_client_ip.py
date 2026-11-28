@@ -17,7 +17,7 @@ from dale.channels.web.conversations import InMemoryRegistry
 from dale.channels.web.demo import NOTICE
 from dale.channels.web.errors import WebErrorCode
 from dale.channels.web.guard import MAX_BODY, AllowList, RequestGuard
-from tests.unit.channels.web.test_conversations import ACCEPTED, FakeBackend
+from tests.unit.channels.web.fakes import ACCEPTED, FakeBackend
 from tests.unit.channels.web.test_guard import rejected
 
 PORT = 8000
