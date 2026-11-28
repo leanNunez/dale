@@ -68,11 +68,7 @@ from dale.channels.web.conversations import (
 from dale.channels.web.demo import DemoPolicy, Visitor
 from dale.channels.web.errors import WebErrorCode
 
-LIVE: Final = 10  # live conversations (W17 default)
-IDLE_TTL: Final = 30 * 60.0  # seconds with no request of the owner (W17 default)
 TOMBSTONES: Final = 10_000  # ids ended by a reset that still answer `demo_reset` (design §4)
-CONCURRENT_TURNS: Final = 4  # turns running at once in the host (O3 default)
-CONVERSATION_TURNS: Final = 20  # customer turns per conversation (O3 default)
 log = logging.getLogger(__name__)
 # The visitor of the request `using` has admitted on this thread: `_Turns` counts its address,
 # not the creator's (log D91). A thread, or a task, that runs a request has its own value.
@@ -93,13 +89,14 @@ class DemoRegistry:
         backend: Callable[[], WebBackend],
         policy: DemoPolicy,
         clock: Callable[[], float] = time.monotonic,
-        live: int = LIVE,
-        idle_ttl: float = IDLE_TTL,
         tombstones: int = TOMBSTONES,
         ids: Callable[[], UUID] = uuid4,
         press_wait: float = PRESS_WAIT,
-        concurrent_turns: int = CONCURRENT_TURNS,
-        conversation_turns: int = CONVERSATION_TURNS,
+        *,
+        live: int,
+        idle_ttl: float,
+        concurrent_turns: int,
+        conversation_turns: int,
     ) -> None:
         self._backend, self._clock, self._ids, self._wait = backend, clock, ids, press_wait
         self._policy, self._turn_limit = policy, conversation_turns

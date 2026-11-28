@@ -83,7 +83,13 @@ def logged(live: int = 1) -> tuple[Policy, Factory, DemoRegistry]:
         policy.log.append("build")
         return factory()
 
-    return policy, factory, DemoRegistry(build, policy, live=live)
+    return (
+        policy,
+        factory,
+        DemoRegistry(
+            build, policy, live=live, idle_ttl=1800.0, concurrent_turns=4, conversation_turns=20
+        ),
+    )
 
 
 @pytest.mark.parametrize("paused", [False, True])
@@ -247,7 +253,16 @@ def test_using_reads_the_policy_with_the_mutex_free() -> None:
 def test_a_paused_demo_refuses_a_turn_and_a_press_on_the_route() -> None:  # S5.1, S5.2
     policy = Policy()
     backend = FakeBackend([said([SUMMARY])], [DONE])
-    client = served(DemoRegistry(lambda: backend, policy))
+    client = served(
+        DemoRegistry(
+            lambda: backend,
+            policy,
+            live=10,
+            idle_ttl=1800.0,
+            concurrent_turns=4,
+            conversation_turns=20,
+        )
+    )
     talk = start(client).json()["conversation_id"]
     policy.admits = PAUSED
     for action in ("messages", "confirm", "cancel"):
@@ -259,7 +274,16 @@ def test_a_paused_demo_refuses_a_turn_and_a_press_on_the_route() -> None:  # S5.
 
 def test_another_sessions_turn_and_press_are_not_found() -> None:  # S2.2
     backend = FakeBackend([said([SUMMARY])], [DONE])
-    client = served(DemoRegistry(lambda: backend, Policy()))
+    client = served(
+        DemoRegistry(
+            lambda: backend,
+            Policy(),
+            live=10,
+            idle_ttl=1800.0,
+            concurrent_turns=4,
+            conversation_turns=20,
+        )
+    )
     talk = start(client).json()["conversation_id"]
     for action in ("messages", "confirm", "cancel"):
         url = f"/v1/conversations/{talk}/{action}"
@@ -271,7 +295,14 @@ def test_another_sessions_turn_and_press_are_not_found() -> None:  # S2.2
 def test_only_the_create_route_reads_the_mode_and_none_reads_the_control_state() -> None:
     """S5.4, log D78: the routes hold the registry, and the demo create route the accepted
     version; the control state is behind the registry's policy, which no route can reach."""
-    api = build_api(lambda: True, None, DemoRegistry(Factory(), Policy()), NOTICE)
+    api = build_api(
+        lambda: True,
+        None,
+        DemoRegistry(
+            Factory(), Policy(), live=10, idle_ttl=1800.0, concurrent_turns=4, conversation_turns=20
+        ),
+        NOTICE,
+    )
     routes = [r for r in api.routes if isinstance(r, APIRoute)]
     assert {(m, r.path) for r in routes for m in r.methods or ()} == TABLE
     held = {r.path: set(inspect.getclosurevars(r.endpoint).nonlocals) for r in routes}
@@ -284,7 +315,13 @@ def test_only_the_create_route_reads_the_mode_and_none_reads_the_control_state()
         "/v1/contract": {"demo"},
         "/health": {"ready"},
     }
-    local = build_api(lambda: True, None, DemoRegistry(Factory(), Policy()))
+    local = build_api(
+        lambda: True,
+        None,
+        DemoRegistry(
+            Factory(), Policy(), live=10, idle_ttl=1800.0, concurrent_turns=4, conversation_turns=20
+        ),
+    )
     create = next(r for r in local.routes if isinstance(r, APIRoute) and r.name == "create")
     assert set(inspect.getclosurevars(create.endpoint).nonlocals) == {"registry", "demo", "sink"}
     assert not [m for m in (routes_module, app_module) if "DemoPolicy" in vars(m)]
@@ -309,7 +346,14 @@ def turns(
         made[-1].hold = len(made) <= held
         return made[-1]
 
-    return made, DemoRegistry(build, policy, concurrent_turns=concurrent, conversation_turns=limit)
+    return made, DemoRegistry(
+        build,
+        policy,
+        live=10,
+        idle_ttl=1800.0,
+        concurrent_turns=concurrent,
+        conversation_turns=limit,
+    )
 
 
 def turned(registry: DemoRegistry, talk: WebConversation, who: Visitor) -> Reply:
