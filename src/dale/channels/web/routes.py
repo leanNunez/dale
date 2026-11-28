@@ -6,9 +6,9 @@ handler runs, so a body with a missing, wrong or unknown field (a client total, 
 company id) executes nothing. The customer is the one the host was started for: no route takes
 it from the page. `SendMessage` becomes only `CustomerText`, so typed text, "dale" included,
 reaches the model and never a confirm (S6.2); only `/confirm` presses. Every route hands the
-registry the visitor the session layer put in the request's state, `None` in local mode. From
-slice 9d the create route also parses `StartConversation` in demo mode (step 4, log D78); every
-other demo step comes from the registry.
+registry the visitor the session layer put in the request's state, `None` in local mode. In demo
+mode the create route also parses `StartConversation` (step 4 of design §4), the one place a
+route reads the mode; every other demo step comes from the registry (log D78).
 """
 
 import logging
@@ -18,14 +18,20 @@ from uuid import UUID
 from fastapi import FastAPI, Request, Response
 from pydantic_core import PydanticSerializationError
 
-from dale.channels.web.contract import CancelProposal, PressDale, ResponseEnvelope, SendMessage
+from dale.channels.web.contract import (
+    CancelProposal,
+    PressDale,
+    ResponseEnvelope,
+    SendMessage,
+    StartConversation,
+)
 from dale.channels.web.conversations import (
     BackendUnavailableError,
     ConversationRegistry,
     Reply,
     WebConversation,
 )
-from dale.channels.web.demo import VISITOR_KEY, Visitor
+from dale.channels.web.demo import VISITOR_KEY, Notice, Visitor
 from dale.channels.web.errors import WebErrorCode, status_for
 from dale.channels.web.guard import error_envelope
 from dale.shared.customer_input import CustomerText
@@ -48,13 +54,12 @@ def error_response(
     return envelope_response(error_envelope(code), status_for(code), headers)
 
 
-def add_routes(api: FastAPI, registry: ConversationRegistry) -> None:
+def add_routes(api: FastAPI, registry: ConversationRegistry, demo: Notice | None = None) -> None:
     """Sync handlers: FastAPI runs them on its threadpool, since the brain, the database and the
-    verifier all block (D12)."""
+    verifier all block (D12). `demo` is read here only, for the create route (log D78)."""
 
-    @api.post("/v1/conversations")
     def create(request: Request) -> Response:
-        """A new conversation for the fixed customer; any body is ignored (S14.2)."""
+        """A new conversation for the fixed customer; local mode ignores any body (S14.2)."""
         try:
             talk = registry.create(_visitor(request))
         except BackendUnavailableError as error:
@@ -65,6 +70,20 @@ def add_routes(api: FastAPI, registry: ConversationRegistry) -> None:
             conversation_id=talk.id, seq=0, events=(), pending_proposal_id=None, error=None
         )
         return envelope_response(new, 201)
+
+    if demo is None:
+        api.post("/v1/conversations")(create)
+    else:
+        accepted = demo.version
+
+        @api.post("/v1/conversations")
+        def create_demo(command: StartConversation, request: Request) -> Response:
+            """Step 4 of design §4: an absent or other notice version is `notice_not_accepted`
+            before the registry runs a step, so `{}` answers it even while paused (S7.2, S7.3);
+            an unknown or loose field is `invalid_request` (S14.2, log D63)."""
+            if command.notice_version != accepted:
+                return error_response(WebErrorCode.NOTICE_NOT_ACCEPTED)
+            return create(request)
 
     @api.post(f"{CONVERSATION}/messages")
     def message(conversation_id: UUID, command: SendMessage, request: Request) -> Response:

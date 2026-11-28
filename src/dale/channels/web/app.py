@@ -103,7 +103,7 @@ def build_api(
         )
         return envelope_response(empty, 200)
 
-    add_routes(api, registry)
+    add_routes(api, registry, demo)
     # The mount is the last thing done here: it matches every path, so every route, those of
     # later slices included, must be registered above it.
     if page is not None and page.is_dir():

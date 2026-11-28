@@ -31,7 +31,7 @@ KEY, PEER, IP = b"k" * 32, "192.0.2.10", "203.0.113.7"
 ATTRIBUTES = "HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=86400"
 TALK, CREATE = "/v1/conversations/{conversation_id}", ("POST", "/v1/conversations")
 CHANGING = {  # every state-changing route, with a valid body
-    CREATE: {},
+    CREATE: {"notice_version": NOTICE.version},
     ("POST", f"{TALK}/messages"): {"text": "hola"},
     ("POST", f"{TALK}/confirm"): {"proposal_id": str(PID)},
     ("POST", f"{TALK}/cancel"): {"proposal_id": str(PID)},
@@ -206,7 +206,7 @@ MALFORMED = {
 
 @pytest.mark.parametrize("cookies", MALFORMED.values(), ids=MALFORMED.keys())
 def test_a_malformed_cookie_on_a_create_gets_a_new_one(host: Host, cookies: list[str]) -> None:
-    response = host.client.post("/v1/conversations", headers=lines(cookies), json={})
+    response = host.client.post("/v1/conversations", headers=lines(cookies), json=CHANGING[CREATE])
     assert response.status_code == 201 and new_token(response) not in "".join(cookies)
 
 

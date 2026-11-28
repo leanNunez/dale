@@ -1,14 +1,20 @@
-"""The demo request order in the registry (design §4 steps 5-9; O2, O3, O5; W11 S11.5; log D78,
-D86, D88-D90): `using` and `create` ask the policy port for step 6 and the step-8 counters with
-the mutex free, in step order, and a refusal releases what an earlier step took."""
+"""The demo request order (design §4 steps 4-9; O2, O3, O5, O7; W11 S11.5; log D78, D86,
+D88-D92): the create route parses `StartConversation` (step 4); `using` and `create` ask the
+policy port for step 6 and the step-8 counters with the mutex free, in step order, and a refusal
+releases what an earlier step took; each turn passes the `admit` hook."""
 
+import inspect
 import threading
+from typing import Any
 
 import httpx2 as httpx
 import pytest
+from fastapi.routing import APIRoute
 from starlette.testclient import TestClient
 
-from dale.channels.web.app import create_app
+from dale.channels.web import app as app_module
+from dale.channels.web import routes as routes_module
+from dale.channels.web.app import build_api, create_app
 from dale.channels.web.conversations import InMemoryRegistry, Reply, WebConversation
 from dale.channels.web.demo import NOTICE, Visitor
 from dale.channels.web.errors import WebErrorCode, message_for
@@ -17,6 +23,7 @@ from dale.channels.web.registry import DemoRegistry
 from dale.channels.web.session import COOKIE, session_hash
 from dale.shared.customer_input import CustomerText, Key, KeyPress
 from tests.unit.channels.web.test_conversations import (
+    ACCEPTED,
     BODY,
     DONE,
     HELLO,
@@ -47,9 +54,9 @@ from tests.unit.channels.web.test_demo_registry import (
     reset,
     visitor,
 )
+from tests.unit.channels.web.test_route_table import TABLE
 
 PAUSED, LIMITED = WebErrorCode.DEMO_PAUSED, WebErrorCode.RATE_LIMITED
-ACCEPTED = {"notice_version": NOTICE.version}
 OTHER = {**SENT, "cookie": f"{COOKIE}={'B' * 42}A"}  # another session's canonical token
 
 
@@ -58,8 +65,8 @@ def served(registry: DemoRegistry) -> TestClient:
     return TestClient(app, SITE, client=(PEER, 1), raise_server_exceptions=False)
 
 
-def start(client: TestClient) -> httpx.Response:
-    return client.post("/v1/conversations", headers=SENT, json=ACCEPTED)
+def start(client: TestClient, body: Any = ACCEPTED) -> httpx.Response:
+    return client.post("/v1/conversations", headers=SENT, json=body)
 
 
 def answer(response: httpx.Response) -> tuple[int, str | None]:
@@ -76,6 +83,32 @@ def logged(live: int = 1) -> tuple[Policy, Factory, DemoRegistry]:
         return factory()
 
     return policy, factory, DemoRegistry(build, policy, live=live)
+
+
+@pytest.mark.parametrize("paused", [False, True])
+def test_a_create_without_acceptance_is_refused_before_any_step(paused: bool) -> None:  # S7.2
+    policy, factory, registry = logged()
+    policy.admits = PAUSED if paused else None
+    assert answer(start(served(registry), {})) == (403, "notice_not_accepted")
+    assert policy.log == [] and factory.built == 0  # no state read, no visitor, no model
+
+
+@pytest.mark.parametrize("version", [NOTICE.version - 1, NOTICE.version + 1, None])
+def test_another_notice_version_is_not_accepted(version: int | None) -> None:  # S7.3
+    policy, factory, registry = logged()
+    response = start(served(registry), {"notice_version": version})
+    assert answer(response) == (403, "notice_not_accepted")
+    assert policy.log == [] and factory.built == 0
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{**ACCEPTED, "accepted": True}, {"notice_version": str(NOTICE.version)}, {"v": 1}, []],
+)
+def test_a_create_with_an_unknown_or_loose_field_is_invalid(body: Any) -> None:  # S14.2
+    policy, factory, registry = logged()
+    assert answer(start(served(registry), body)) == (422, "invalid_request")
+    assert policy.log == [] and factory.built == 0
 
 
 def test_an_accepted_create_runs_steps_6_7_8_then_9() -> None:
@@ -232,6 +265,28 @@ def test_another_sessions_turn_and_press_are_not_found() -> None:  # S2.2
         response = client.post(url, headers=OTHER, json=BODY[action])
         assert answer(response) == (404, "conversation_not_found")
     assert backend.said == [] and backend.pressed == []
+
+
+def test_only_the_create_route_reads_the_mode_and_none_reads_the_control_state() -> None:
+    """S5.4, log D78: the routes hold the registry, and the demo create route the accepted
+    version; the control state is behind the registry's policy, which no route can reach."""
+    api = build_api(lambda: True, None, DemoRegistry(Factory(), Policy()), NOTICE)
+    routes = [r for r in api.routes if isinstance(r, APIRoute)]
+    assert {(m, r.path) for r in routes for m in r.methods or ()} == TABLE
+    held = {r.path: set(inspect.getclosurevars(r.endpoint).nonlocals) for r in routes}
+    talk = "/v1/conversations/{conversation_id}"
+    assert held == {
+        "/v1/conversations": {"create", "accepted"},  # `create` holds the registry only
+        f"{talk}/messages": {"registry"},
+        f"{talk}/confirm": {"registry"},
+        f"{talk}/cancel": {"registry"},
+        "/v1/contract": {"demo"},
+        "/health": {"ready"},
+    }
+    local = build_api(lambda: True, None, DemoRegistry(Factory(), Policy()))
+    create = next(r for r in local.routes if isinstance(r, APIRoute) and r.name == "create")
+    assert set(inspect.getclosurevars(create.endpoint).nonlocals) == {"registry"}
+    assert not [m for m in (routes_module, app_module) if "DemoPolicy" in vars(m)]
 
 
 # The turn `admit` hook (design §4 steps 7 and 8 of a turn; log D78, D82, D91), on slice 9d2.
