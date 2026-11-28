@@ -4,6 +4,8 @@ import type { ClientFailure } from "../api/client";
 import type {
   AssistantTextEvent,
   ComponentName,
+  ContractInfo,
+  DemoInfo,
   ErrorCodeName,
   HandoffNoticeEvent,
   OrderConfirmedEvent,
@@ -61,6 +63,12 @@ export interface PageError {
   message: string | null;
 }
 
+/** What the page knows of a demo host: its notice, and whether this customer accepted it. */
+export interface DemoState {
+  notice: DemoInfo;
+  noticeAccepted: boolean;
+}
+
 export interface ConversationState {
   conversationId: string | null;
   /** The highest event seq applied. It moves only with events, never with an envelope's seq. */
@@ -76,6 +84,8 @@ export interface ConversationState {
   cancelledProposalIds: string[];
   /** The host answered `conversation_not_found`: nothing goes to that id until a create replaces it. */
   conversationGone: boolean;
+  /** Null in local mode (v0.2) and until `GET /v1/contract` has said otherwise. */
+  demo: DemoState | null;
 }
 
 export const initialState: ConversationState = {
@@ -90,12 +100,15 @@ export const initialState: ConversationState = {
   customerLines: 0,
   cancelledProposalIds: [],
   conversationGone: false,
+  demo: null,
 };
 
 export type Action =
   | { type: "request_started"; kind: "create" | "press" | "cancel" }
   | { type: "request_started"; kind: "message"; text: string }
   | { type: "envelope_received"; envelope: ResponseEnvelope }
+  | { type: "contract_received"; contract: ContractInfo }
+  | { type: "notice_accepted" }
   | { type: "request_failed"; failure: ClientFailure };
 
 export type ProposalStatus = "current" | "confirmed" | "cancelled" | "superseded";
@@ -304,8 +317,9 @@ function receive(state: ConversationState, envelope: ResponseEnvelope): Conversa
     // answered has ended, so the page is not left waiting.
     return { ...state, inFlight: "none" };
   }
-  // A create answers with a new conversation, which replaces the one the page had.
-  const from = other ? initialState : state;
+  // A create answers with a new conversation, which replaces the one the page had; what the
+  // page knows of the host (its notice) is not part of a conversation and stays.
+  const from = other ? { ...initialState, demo: state.demo } : state;
   let next: ConversationState = {
     ...from,
     conversationId: from.conversationId ?? named,
@@ -336,12 +350,27 @@ function receive(state: ConversationState, envelope: ResponseEnvelope): Conversa
   return next;
 }
 
+function withContract(state: ConversationState, contract: ContractInfo): ConversationState {
+  const notice = contract.demo;
+  if (notice === null) return state.demo === null ? state : { ...state, demo: null };
+  // The acceptance belongs to the notice text it was given for: another version asks again.
+  const before = state.demo;
+  const accepted = before?.notice.notice_version === notice.notice_version && before.noticeAccepted;
+  return { ...state, demo: { notice, noticeAccepted: accepted } };
+}
+
 export function reducer(state: ConversationState, action: Action): ConversationState {
   switch (action.type) {
     case "request_started":
       return start(state, action);
     case "envelope_received":
       return receive(state, action.envelope);
+    case "contract_received":
+      return withContract(state, action.contract);
+    case "notice_accepted":
+      return state.demo === null
+        ? state
+        : { ...state, demo: { ...state.demo, noticeAccepted: true } };
     case "request_failed":
       return {
         ...state,

@@ -4,7 +4,7 @@
 // cannot be cancelled, so the page shows a pending state instead (D17, B6). Any HTTP status is parsed into a ResponseEnvelope, because an error is an
 // envelope with `error` set; only a body that is not an envelope is a failure, and its text is
 // never kept, so a proxy's HTML page can never reach the document.
-import type { ResponseEnvelope } from "../contract";
+import type { ContractInfo, ResponseEnvelope } from "../contract";
 
 export type ClientFailure = "network" | "malformed_response";
 
@@ -22,6 +22,8 @@ export class ClientError extends Error {
 }
 
 export interface Api {
+  /** `GET /v1/contract` (read-only): what the host is, and in demo mode its notice. */
+  readContract(): Promise<ContractInfo>;
   createConversation(): Promise<ResponseEnvelope>;
   sendMessage(conversationId: string, text: string): Promise<ResponseEnvelope>;
   press(conversationId: string, proposalId: string): Promise<ResponseEnvelope>;
@@ -48,17 +50,42 @@ export function isEnvelope(value: unknown): value is ResponseEnvelope {
   );
 }
 
+interface Exchange {
+  status: number;
+  body: unknown;
+}
+
+const isCount = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value);
+
+/**
+ * The part of the contract body the page reads: the version and `demo`, which is null in local
+ * mode or the two whole numbers of the notice. The lists of events and commands only have to be
+ * lists (v1 is additive: an entry or a field the page does not know passes through).
+ */
+export function isContractInfo(value: unknown): value is ContractInfo {
+  if (
+    !isObject(value) ||
+    value["v"] !== 1 ||
+    !Array.isArray(value["events"]) ||
+    !Array.isArray(value["commands"])
+  ) {
+    return false;
+  }
+  const demo = value["demo"];
+  return (
+    demo === null ||
+    (isObject(demo) && isCount(demo["notice_version"]) && isCount(demo["retention_days"]))
+  );
+}
+
 export function createApi(
   fetchFn: typeof fetch = (input, init) => globalThis.fetch(input, init),
 ): Api {
-  async function post(path: string, body: unknown): Promise<ResponseEnvelope> {
+  /** One request, whatever its method: the body as parsed JSON, or a ClientError. */
+  async function exchange(path: string, init: RequestInit): Promise<Exchange> {
     let response: Response;
     try {
-      response = await fetchFn(path, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
+      response = await fetchFn(path, init);
     } catch {
       throw new ClientError("network", null);
     }
@@ -68,14 +95,21 @@ export function createApi(
     } catch {
       throw new ClientError("network", response.status); // the connection broke mid-body
     }
-    let parsed: unknown;
     try {
-      parsed = JSON.parse(text);
+      return { status: response.status, body: JSON.parse(text) };
     } catch {
       throw new ClientError("malformed_response", response.status);
     }
+  }
+
+  async function post(path: string, body: unknown): Promise<ResponseEnvelope> {
+    const { status, body: parsed } = await exchange(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
     if (!isEnvelope(parsed)) {
-      throw new ClientError("malformed_response", response.status);
+      throw new ClientError("malformed_response", status);
     }
     return parsed;
   }
@@ -84,6 +118,11 @@ export function createApi(
     `/v1/conversations/${encodeURIComponent(id)}/${action}`;
 
   return {
+    readContract: async () => {
+      const { status, body } = await exchange("/v1/contract", { method: "GET" });
+      if (!isContractInfo(body)) throw new ClientError("malformed_response", status);
+      return body;
+    },
     createConversation: () => post("/v1/conversations", {}),
     sendMessage: (id, text) => post(route(id, "messages"), { text }),
     press: (id, proposalId) => post(route(id, "confirm"), { proposal_id: proposalId }),

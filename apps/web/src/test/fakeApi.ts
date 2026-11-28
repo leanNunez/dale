@@ -3,6 +3,7 @@ import { vi } from "vitest";
 
 import type { Api } from "../api/client";
 import type { ResponseEnvelope } from "../contract";
+import { contractInfo } from "./factories";
 
 /** An API whose replies the test releases by hand, so a request can be held in flight. */
 export function fakeApi() {
@@ -12,6 +13,9 @@ export function fakeApi() {
       waiting.push((reply) => (reply instanceof Error ? reject(reply) : resolve(reply)));
     });
   const api = {
+    // A read-only call on load, answered at once with the local host's contract: it never joins
+    // the queue of replies the test releases by hand.
+    readContract: vi.fn<Api["readContract"]>(() => Promise.resolve(contractInfo())),
     createConversation: vi.fn<Api["createConversation"]>(hold),
     sendMessage: vi.fn<Api["sendMessage"]>(hold),
     press: vi.fn<Api["press"]>(hold),

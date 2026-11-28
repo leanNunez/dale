@@ -1,5 +1,7 @@
 // Test data builders. Ids are fixed so every failure reads the same; seq is explicit.
 import type {
+  ContractInfo,
+  DemoInfo,
   ErrorBody,
   ErrorCode,
   ResponseEnvelope,
@@ -160,4 +162,17 @@ export function failure(code: ErrorBody["code"], overrides: Partial<ResponseEnve
 /** An event type this page was not built for, as a later host might add one (additive v1). */
 export function futureEvent(seq: number): WebEvent {
   return { ...base(seq), type: "SomethingNew", data: { anything: true } } as unknown as WebEvent;
+}
+
+/** What `GET /v1/contract` says in demo mode: the notice version and the retention it states. */
+export const DEMO: DemoInfo = { notice_version: 1, retention_days: 30 };
+
+/** The body of `GET /v1/contract`; `demo` is null in local mode (the v0.2 host). */
+export function contractInfo(demo: DemoInfo | null = null): ContractInfo {
+  return {
+    v: 1,
+    events: ["AssistantText"],
+    commands: ["SendMessage", "PressDale", "CancelProposal", "StartConversation"],
+    demo,
+  };
 }

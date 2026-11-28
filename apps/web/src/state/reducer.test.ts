@@ -3,10 +3,12 @@ import { describe, expect, it } from "vitest";
 import { COMPONENTS, type WebEvent } from "../contract";
 import {
   CONVERSATION,
+  DEMO,
   OTHER_CONVERSATION,
   PROPOSAL_A,
   PROPOSAL_B,
   assistantText,
+  contractInfo,
   envelope,
   failure,
   futureEvent,
@@ -725,5 +727,57 @@ describe("every component the contract names has a place on the page (S4.3, S5.3
     expect(nameFinder(state.chat, PROPOSAL_A)(product)).toBe("Harina 000 x 25 kg");
     expect(nameFinder(state.chat, PROPOSAL_B)(product)).toBeNull();
     expect(nameFinder(state.chat, PROPOSAL_A)("other")).toBeNull();
+  });
+});
+
+const contract = (demo: typeof DEMO | null): Action => ({
+  type: "contract_received",
+  contract: contractInfo(demo),
+});
+const withProposal = run(
+  [received(envelope({ events: [assistantText(1), summary(2)], pending_proposal_id: PROPOSAL_A }))],
+  started,
+);
+
+describe("the demo field sets the notice state (DD42, W19)", () => {
+  it("is local mode, with no notice, until the contract says otherwise", () => {
+    expect(initialState.demo).toBeNull();
+  });
+
+  it("keeps local mode when the contract's demo is null, as the same state", () => {
+    expect(reducer(started, contract(null))).toBe(started);
+  });
+
+  it("holds the notice version and retention of a demo host, not yet accepted", () => {
+    const state = reducer(started, contract(DEMO));
+    expect(state.demo).toEqual({ notice: DEMO, noticeAccepted: false });
+    expect(state).toEqual({ ...started, demo: { notice: DEMO, noticeAccepted: false } });
+  });
+
+  it("records the customer's acceptance of the notice, and only in demo mode", () => {
+    const accepted = run([contract(DEMO), { type: "notice_accepted" }], started);
+    expect(accepted.demo).toEqual({ notice: DEMO, noticeAccepted: true });
+    expect(reducer(started, { type: "notice_accepted" })).toBe(started);
+  });
+
+  it("does not take a second contract read as a withdrawal of the acceptance", () => {
+    const accepted = run([contract(DEMO), { type: "notice_accepted" }, contract(DEMO)], started);
+    expect(accepted.demo?.noticeAccepted).toBe(true);
+  });
+
+  it("keeps the notice and its acceptance when a create replaces the conversation", () => {
+    const accepted = run([contract(DEMO), { type: "notice_accepted" }], withProposal);
+    const next = run(
+      [
+        { type: "request_started", kind: "create" },
+        received(envelope({ conversation_id: OTHER_CONVERSATION })),
+      ],
+      accepted,
+    );
+    expect(next).toEqual({
+      ...initialState,
+      conversationId: OTHER_CONVERSATION,
+      demo: { notice: DEMO, noticeAccepted: true },
+    });
   });
 });
