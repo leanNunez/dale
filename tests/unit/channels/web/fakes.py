@@ -9,7 +9,7 @@ from uuid import UUID
 from dale.channels.web.conversations import WebConversation
 from dale.channels.web.demo import Visitor
 from dale.channels.web.errors import WebErrorCode
-from dale.channels.web.registry import DemoRegistry
+from dale.channels.web.registry import NO_HOOKS, DemoRegistry, Hooks
 from tests.support.clocks import Clock
 from tests.unit.channels.web.test_conversations import WAIT, FakeBackend
 
@@ -90,6 +90,7 @@ def demo(
     clock: Clock | None = None,
     factory: Factory | None = None,
     policy: Policy | None = None,
+    hooks: Hooks = NO_HOOKS,
 ) -> DemoRegistry:
     return DemoRegistry(
         factory or Factory(),
@@ -99,6 +100,7 @@ def demo(
         idle_ttl=1800.0,
         concurrent_turns=4,
         conversation_turns=20,
+        hooks=hooks,
     )
 
 

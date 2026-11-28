@@ -40,6 +40,7 @@ Locking: one mutex (a `Condition`, which `wait_idle` waits on) guards every tabl
 the drain flag, and none is read or written outside it. Admission checks the flag and counts the
 request in one hold, and a create commits in the hold that uncounts its build, so nothing slips
 past `begin_drain` and `wait_idle` never returns true before a pending build is live (log D87).
+`Hooks` names those holds for a test to stop at (log D111, D116); production never does.
 It is never held while a conversation is lent (the request runs with it free, so the
 conversation lock is never taken under it), while the policy reads (a database round trip in
 production), nor while a backend is built: `create` reserves a slot under it, counts and builds
@@ -50,7 +51,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
@@ -71,6 +72,36 @@ from dale.shared.failure_log import fail_closed
 
 TOMBSTONES: Final = 10_000  # ids ended by a reset that still answer `demo_reset` (design §4)
 log = logging.getLogger(__name__)
+_NOTHING: Final = nullcontext()  # one shared no-op: a point nobody holds costs one empty `with`
+
+
+def _nothing() -> None:
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class Hooks:
+    """The named points of the registry's holds, for a test to hold (log D111, D116). In
+    production every one is a no-op. `admit`, `commit` and `end` wrap the hold of the mutex they
+    name as one `with hook, mutex:`, so the hook is entered with the mutex free just before the
+    hold and exited with it free just after it; a test that stops there sees the registry as
+    another thread would, and a hold that a change splits in two exits the hook between them.
+
+    - `admit`: the hold that admits a request (`using`, design §4 steps 5 and 6) or a create
+      (the drain flag, the sweep and the cap), counting what it admits.
+    - `commit`: the hold of a create that uncounts its build and makes the conversation live.
+    - `end`: the hold that ends a request, uncounting it.
+    - `waiting`: called under the mutex each time `wait_idle` finds work in flight, right before
+      it waits; the mutex is free only once the waiter waits, so a test that has seen the call
+      can end the last request knowing the waiter is awake for it."""
+
+    admit: AbstractContextManager[None] = _NOTHING
+    commit: AbstractContextManager[None] = _NOTHING
+    end: AbstractContextManager[None] = _NOTHING
+    waiting: Callable[[], None] = _nothing
+
+
+NO_HOOKS: Final = Hooks()
 # The visitor of the request `using` has admitted on this thread: `_Turns` counts its address,
 # not the creator's (log D91). A thread, or a task, that runs a request has its own value.
 _REQUESTER: ContextVar[Visitor | None] = ContextVar("demo_requester", default=None)
@@ -93,6 +124,7 @@ class DemoRegistry:
         tombstones: int = TOMBSTONES,
         ids: Callable[[], UUID] = uuid4,
         press_wait: float = PRESS_WAIT,
+        hooks: Hooks = NO_HOOKS,
         *,
         live: int,
         idle_ttl: float,
@@ -100,7 +132,7 @@ class DemoRegistry:
         conversation_turns: int,
     ) -> None:
         self._backend, self._clock, self._ids, self._wait = backend, clock, ids, press_wait
-        self._policy, self._turn_limit = policy, conversation_turns
+        self._policy, self._turn_limit, self._hooks = policy, conversation_turns, hooks
         self._slots = threading.BoundedSemaphore(concurrent_turns)  # turns running, registry-wide
         self._cap, self._ttl, self._keep = live, idle_ttl, tombstones
         self._mutex = threading.Condition(threading.Lock())
@@ -119,7 +151,7 @@ class DemoRegistry:
             return WebErrorCode.INVALID_REQUEST
         if (refused := self._ask(self._policy.admit)) is not None:  # 6, with the mutex free
             return refused
-        with self._mutex:
+        with self._hooks.admit, self._mutex:
             if self._draining:
                 return WebErrorCode.DEMO_PAUSED
             self._sweep()
@@ -139,7 +171,7 @@ class DemoRegistry:
         if refused is not None:
             self._release()
             return refused
-        with self._mutex:  # commits in the same hold that uncounts it, so a drain sees it live
+        with self._hooks.commit, self._mutex:  # the hold that uncounts it, so a drain sees it live
             self._building -= 1
             self._mutex.notify_all()
             for found in [i for i, e in self._live.items() if self._owns(e.owner, visitor)]:
@@ -154,7 +186,7 @@ class DemoRegistry:
         # Step 6's read runs before the hold, with the mutex free; its answer counts only once
         # step 5 has passed, so step 5's answers come first (log D86, D88).
         policy = None if visitor is None else self._ask(self._policy.admit)
-        with self._mutex:
+        with self._hooks.admit, self._mutex:
             found = self._admit(conversation_id, visitor, policy)
         if not isinstance(found, _Entry):
             yield found
@@ -164,7 +196,7 @@ class DemoRegistry:
             yield found.conversation  # the mutex is free while the request runs
         finally:
             _REQUESTER.reset(requester)
-            with self._mutex:
+            with self._hooks.end, self._mutex:
                 found.in_flight -= 1  # uncount first: a raising clock must not leave it counted
                 self._requests -= 1
                 self._mutex.notify_all()
@@ -184,7 +216,7 @@ class DemoRegistry:
         """True once no request or build is in flight, false when `timeout` seconds pass first.
         `timeout` must be finite (`Condition.wait_for` rejects infinity)."""
         with self._mutex:
-            return self._mutex.wait_for(lambda: self._requests + self._building == 0, timeout)
+            return self._mutex.wait_for(self._idle, timeout)
 
     def reopen(self) -> None:
         """Admits requests again, after a reset or a drain that timed out."""
@@ -245,6 +277,13 @@ class DemoRegistry:
 
     def _count_turn(self, visitor: Visitor) -> WebErrorCode | None:
         return self._ask(partial(self._policy.count_turn, visitor))
+
+    def _idle(self) -> bool:
+        """Under the mutex: whether nothing is in flight; when something is, `waiting` is told."""
+        if self._requests + self._building == 0:
+            return True
+        self._hooks.waiting()
+        return False
 
     def _release(self) -> None:
         """Frees a reserved slot that will not commit, waking a `wait_idle`."""

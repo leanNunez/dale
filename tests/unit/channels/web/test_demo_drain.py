@@ -5,12 +5,13 @@ requests and builds, and `end_all` ends only a drained, idle registry."""
 
 import threading
 from collections.abc import Callable
+from typing import Literal
 
 import pytest
 
 from dale.channels.web.conversations import WebConversation
 from dale.channels.web.errors import WebErrorCode
-from dale.channels.web.registry import DemoRegistry
+from dale.channels.web.registry import DemoRegistry, Hooks
 from dale.shared.customer_input import CustomerText
 from tests.support.clocks import Clock
 from tests.unit.channels.web.fakes import (
@@ -31,35 +32,38 @@ from tests.unit.channels.web.test_conversations import HELLO, WAIT, FakeBackend,
 PAUSED = WebErrorCode.DEMO_PAUSED
 
 
-class Mutex(threading.Condition):
-    """The registry's mutex, observed: `waiting` is set whenever a `wait_idle` waits on it, and
-    with `gate` set, the `at`-th acquisition by the thread named `gated` signals `arrived` and
-    waits for the gate, so a test can act between two of that thread's holds."""
+class Hold:
+    """A `Hooks` point a test holds: the first time the thread named `gated` reaches the start of
+    the hook (`before`: the mutex free, the hold not taken) or its end (`after`: the hold done,
+    the mutex free again), it signals `arrived` and waits for `go`. Other threads pass."""
+
+    def __init__(self, at: Literal["before", "after"]) -> None:
+        self.at, self.arrived, self.go = at, threading.Event(), threading.Event()
+
+    def __enter__(self) -> None:
+        self._stop("before")
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop("after")
+
+    def _stop(self, edge: str) -> None:
+        gated = threading.current_thread().name == "gated"
+        if edge == self.at and gated and not self.arrived.is_set():
+            self.arrived.set()
+            assert self.go.wait(WAIT)
+
+
+class Edges:
+    """A `Hooks` point held at its start and at its end: the two `Hold`s, one per edge."""
 
     def __init__(self) -> None:
-        super().__init__(threading.Lock())
-        self.waiting, self.arrived = threading.Event(), threading.Event()
-        self.gate: threading.Event | None = None
-        self.at, self._seen = 1, 0
+        self.start, self.end = Hold("before"), Hold("after")
 
-    def __enter__(self) -> bool:
-        if self.gate is not None and threading.current_thread().name == "gated":
-            self._seen += 1
-            if self._seen == self.at:
-                gate, self.gate = self.gate, None
-                self.arrived.set()
-                assert gate.wait(WAIT)
-        return super().__enter__()
+    def __enter__(self) -> None:
+        self.start.__enter__()
 
-    def wait(self, timeout: float | None = None) -> bool:
-        self.waiting.set()
-        return super().wait(timeout)
-
-
-def observed(monkeypatch: pytest.MonkeyPatch, registry: DemoRegistry) -> Mutex:
-    mutex = Mutex()
-    monkeypatch.setattr(registry, "_mutex", mutex)
-    return mutex
+    def __exit__(self, *exc: object) -> None:
+        self.end.__exit__(*exc)
 
 
 def test_a_request_counts_until_it_ends_also_on_an_exception() -> None:
@@ -118,36 +122,29 @@ def test_a_drain_pauses_every_request_and_reopen_admits_again() -> None:  # S11.
 
 
 @pytest.mark.parametrize("ask", ["using", "create"])
-def test_a_request_arriving_as_the_drain_begins_is_paused(
-    monkeypatch: pytest.MonkeyPatch, ask: str
-) -> None:  # admission and the drain flag share the mutex: no gap
-    factory = Factory()
-    registry = demo(factory=factory)
+def test_a_request_arriving_as_the_drain_begins_is_paused(ask: str) -> None:
+    factory, admitting = Factory(), Hold("before")  # admission and the drain flag share a hold
+    registry = demo(factory=factory, hooks=Hooks(admit=admitting))
     talk = created(registry, A)
-    mutex = observed(monkeypatch, registry)
-    gate = mutex.gate = threading.Event()
     out: list[object] = []
     run: Callable[[], object] = (
         (lambda: lent(registry, talk.id, A)) if ask == "using" else (lambda: registry.create(B))
     )
     thread = threading.Thread(target=lambda: out.append(run()), name="gated", daemon=True)
     thread.start()
-    assert mutex.arrived.wait(WAIT)  # it reached the mutex and is not admitted yet
+    assert admitting.arrived.wait(WAIT)  # it is about to take the admission hold
     registry.begin_drain()
     assert registry.wait_idle(0)
-    gate.set()
+    admitting.go.set()
     thread.join(WAIT)
     assert out == [PAUSED] and factory.built == 1
 
 
-def test_using_checks_the_drain_and_counts_the_request_in_one_hold(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:  # log D87: a count in a second hold would let a drain see nothing in flight
-    registry = demo()
+def test_using_checks_the_drain_and_counts_the_request_in_one_hold() -> None:
+    # log D87: a count in a second hold would let a drain see nothing in flight
+    admitted, ending = Hold("after"), Hold("before")
+    registry = demo(hooks=Hooks(admit=admitted, end=ending))
     talk = created(registry, A)
-    mutex = observed(monkeypatch, registry)
-    gate = mutex.gate = threading.Event()
-    mutex.at = 2  # the request thread's second hold: the one that ends the request
     ran = threading.Event()
 
     def request() -> None:
@@ -157,47 +154,43 @@ def test_using_checks_the_drain_and_counts_the_request_in_one_hold(
 
     thread = threading.Thread(target=request, name="gated", daemon=True)
     thread.start()
-    assert mutex.arrived.wait(WAIT)  # held at its second hold: counted by the first, if one hold
+    assert admitted.arrived.wait(WAIT)  # the admission hold is over and the body has not run
     registry.begin_drain()
     assert not registry.wait_idle(0)  # it was counted by the hold that admitted it
     with pytest.raises(RuntimeError):
         registry.end_all()
-    gate.set()
+    admitted.go.set()
+    assert ending.arrived.wait(WAIT) and ran.is_set()  # the body is done, the end hold is not
+    assert not registry.wait_idle(0)  # it counts until the hold that ends it
+    ending.go.set()
     thread.join(WAIT)
-    assert ran.is_set() and registry.wait_idle(0)
+    assert registry.wait_idle(0)
     registry.end_all()
 
 
-def test_wait_idle_waits_for_the_last_request_and_times_out(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:  # S11.2, S11.3
-    registry = demo()
-    mutex = observed(monkeypatch, registry)
+def test_wait_idle_waits_for_the_last_request_and_times_out() -> None:  # S11.2, S11.3
+    waiting = threading.Event()
+    registry = demo(hooks=Hooks(waiting=waiting.set))
     talk = created(registry, A)
     with registry.using(talk.id, A):
         with registry.using(talk.id, A):
             registry.begin_drain()
             assert on_thread(lambda: registry.wait_idle(0.05)) is False
-            mutex.waiting.clear()
+            waiting.clear()
             waiter = Waiter(registry)
-            assert mutex.waiting.wait(WAIT)
-            mutex.waiting.clear()
-        assert mutex.waiting.wait(WAIT)  # the first end woke it, and it waits again
+            assert waiting.wait(WAIT)
+            waiting.clear()
+        assert waiting.wait(WAIT)  # the first end woke it, and it waits again
         assert not waiter.out
     assert waiter.result() is True
 
 
 @pytest.mark.parametrize("fails", [False, True])
-def test_a_build_pending_at_the_drain_delays_wait_idle_and_never_stays_live(
-    monkeypatch: pytest.MonkeyPatch, fails: bool
-) -> None:
-    factory = Factory()
+def test_a_build_pending_at_the_drain_delays_wait_idle_and_never_stays_live(fails: bool) -> None:
+    factory, committed, waiting = Factory(), Edges(), threading.Event()
     factory.gate = threading.Event()
     factory.fail = OSError() if fails else None
-    registry = demo(factory=factory)
-    mutex = observed(monkeypatch, registry)
-    gate = mutex.gate = threading.Event()
-    mutex.at = 3  # a hold after the reservation and the commit: a commit after `wait_idle`
+    registry = demo(factory=factory, hooks=Hooks(commit=committed, waiting=waiting.set))
     out: list[object] = []
 
     def build() -> None:
@@ -213,12 +206,17 @@ def test_a_build_pending_at_the_drain_delays_wait_idle_and_never_stays_live(
     registry.begin_drain()
     assert registry.create(B) is PAUSED and factory.built == 1
     assert not registry.wait_idle(0)  # the build counts in flight
+    waiting.clear()
     waiter = Waiter(registry)
-    assert mutex.waiting.wait(WAIT)
+    assert waiting.wait(WAIT)
     factory.gate.set()
-    assert waiter.result() is True
-    registry.end_all()
-    gate.set()
+    if not fails:
+        assert committed.start.arrived.wait(WAIT)
+        assert not registry.wait_idle(0)  # still counted: the commit hold has not begun
+        committed.start.go.set()
+    assert waiter.result() is True  # the commit hold uncounted it: the conversation is live
+    registry.end_all()  # a commit in another hold would land after this, and stay live
+    committed.end.go.set()
     thread.join(WAIT)
     assert registry.live() == 0
     if not fails:
