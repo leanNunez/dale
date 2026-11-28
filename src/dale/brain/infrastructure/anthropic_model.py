@@ -41,6 +41,7 @@ from dale.brain.application.model_port import (
     parse_response,
     parse_usage,
 )
+from dale.shared.failure_log import fail_closed
 
 TIMEOUT_SECONDS, MAX_ATTEMPTS, MIN_ATTEMPT_SECONDS = 60.0, 3, 1.0
 BACKOFF_SECONDS = (0.5, 1.0)  # after the first and the second failed attempt
@@ -122,7 +123,7 @@ class AnthropicModel:
         try:
             ticket = self._gate.admit(self.settings, request)
         except Exception as error:  # fail closed: an admit that fails admits nothing
-            logger.error("attempt gate admit failed: %s", type(error).__name__)
+            fail_closed(logger, "attempt gate admit failed", error, class_only=True)
             raise ModelUnavailableError("attempt gate failed") from error
         if ticket is None:
             raise ModelUnavailableError("attempt refused by the gate")  # nothing was sent
@@ -133,7 +134,7 @@ class AnthropicModel:
         try:
             self._gate.settle(ticket, usage)
         except Exception as error:  # logged, never in place of the reply or the attempt's error
-            logger.error("attempt gate settle failed: %s", type(error).__name__)
+            fail_closed(logger, "attempt gate settle failed", error, class_only=True)
 
 
 def _attempt_timeout(deadline: Deadline | None) -> float:

@@ -371,7 +371,7 @@ class ConversationRegistry(Protocol):
     Routes reach a conversation only through `using`, so no route can skip its checks. Demo mode
     adds `demo_reset` (a tombstone), `demo_paused` (draining or paused), and `demo_busy` or
     `rate_limited` (caps and limits); `DemoRegistry.create` counts itself in flight for the
-    whole build (slice 9c).
+    whole build.
 
     It returns the live in-process `WebConversation`, which owns the locks and the backend. A
     persistent store must therefore keep exactly one live object per conversation id in the

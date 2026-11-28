@@ -6,7 +6,9 @@ it (O11): the control row, the spend ledger, the counters and the transcripts su
 Money is integer micro-USD.
 """
 
+from collections.abc import Iterable
 from datetime import datetime
+from enum import StrEnum
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import BYTEA, JSONB
@@ -14,7 +16,33 @@ from sqlalchemy.dialects.postgresql import BYTEA, JSONB
 from dale.shared.db_naming import NAMING_CONVENTION
 
 METADATA = sa.MetaData(schema="demo", naming_convention=NAMING_CONVENTION)
-REASONS = ("initial", "operator", "reset", "deploy")
+
+
+class PauseReason(StrEnum):
+    """Why the control row is paused (`demo.control.reason`); its CHECK is derived from this."""
+
+    INITIAL = "initial"
+    OPERATOR = "operator"
+    RESET = "reset"
+    DEPLOY = "deploy"
+
+
+class SpendOutcome(StrEnum):
+    """How an attempt ended: the stored ones (`demo.spend_request.outcome`: reserved, then settled
+    or unknown) and the ones only the ledger's log line carries."""
+
+    RESERVED = "reserved"
+    SETTLED = "settled"
+    UNKNOWN = "unknown"  # settled with no usage: the reservation stays
+    ALREADY_SETTLED = "already_settled"
+    SETTLE_FAILED = "settle_failed"
+    REFUSED = "refused"
+    LEDGER_ERROR = "ledger_error"
+    NO_PRICE = "no_price"
+    FOREIGN_TICKET = "foreign_ticket"
+
+
+REASONS = tuple(PauseReason)
 RESET_RESULTS = ("ok", "drain_timeout", "reseed_failed")
 EVENT_KINDS = ("customer_text", "event", "usage", "error")
 HOST_COUNTS = ("live", "in_flight", "transcript_failures", "reset_failures")
@@ -29,8 +57,9 @@ def _not_negative(*columns: str) -> list[sa.CheckConstraint]:
     return [sa.CheckConstraint(f"{c} >= 0", name=c) for c in columns]
 
 
-def _one_of(column: str, values: tuple[str, ...]) -> sa.CheckConstraint:
-    return sa.CheckConstraint(f"{column} IN ({', '.join(repr(v) for v in values)})", name=column)
+def _one_of(column: str, values: Iterable[str]) -> sa.CheckConstraint:
+    listed = ", ".join(repr(str(v)) for v in values)  # `str` of a StrEnum is its value
+    return sa.CheckConstraint(f"{column} IN ({listed})", name=column)
 
 
 def _single_row() -> list[sa.schema.SchemaItem]:

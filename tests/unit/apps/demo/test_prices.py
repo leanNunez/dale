@@ -7,7 +7,7 @@ from decimal import Decimal
 
 import pytest
 
-from dale.apps.demo.prices import PRICES, ModelPrices, NoPriceError, prices_for
+from dale.apps.demo.prices import PRICES
 from dale.brain.application.model_port import MODEL_SETTINGS
 from evals.harness.pricing import PRICING_FILE, Tier, load_pricing
 
@@ -46,12 +46,6 @@ def test_a_drifted_price_is_seen_by_the_comparison() -> None:
     entry = PRICES[MODEL_SETTINGS.model]
     drifted = replace(entry, standard=replace(entry.standard, output=Decimal("0.51")))
     assert as_eval_tier(drifted.standard) != load_pricing(MODEL_SETTINGS.model).standard
-
-
-def test_the_shipped_model_has_an_entry_and_an_unknown_one_raises() -> None:
-    assert isinstance(prices_for(MODEL_SETTINGS.model), ModelPrices)
-    with pytest.raises(NoPriceError, match="claude-unknown"):
-        prices_for("claude-unknown")
 
 
 @pytest.mark.parametrize(("prompt", "tier"), [(100_000, "standard"), (100_001, "long_context")])

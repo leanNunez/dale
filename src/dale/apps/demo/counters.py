@@ -23,7 +23,7 @@ from datetime import date
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 
-from dale.apps.demo.ledger import spend_day_of
+from dale.apps.demo.day import day_of
 from dale.apps.demo.settings import DemoSettings
 from dale.apps.demo.tables import counter
 from dale.shared.clock import Clock
@@ -53,7 +53,7 @@ class SqlCounters:
         self._engine, self._demo, self._clock = engine, demo, clock
 
     def count_create(self, session_hash: bytes, ip: str) -> bool:
-        day, demo = spend_day_of(self._clock.now()), self._demo
+        day, demo = day_of(self._clock.now()), self._demo
         counts = [
             (SESSION_CONVERSATIONS, session_hash, demo.session_conversations_per_day),
             (IP_CONVERSATIONS, self._ip(day, ip), demo.ip_conversations_per_day),
@@ -66,7 +66,7 @@ class SqlCounters:
         return True
 
     def count_turn(self, ip: str) -> bool:
-        day = spend_day_of(self._clock.now())
+        day = day_of(self._clock.now())
         statement = _count(day, IP_TURNS, self._ip(day, ip), self._demo.ip_turns_per_day)
         with self._engine.begin() as conn:
             return conn.execute(statement).scalar() is not None

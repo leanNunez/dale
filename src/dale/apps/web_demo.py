@@ -36,11 +36,11 @@ from uuid import UUID
 
 import sqlalchemy as sa
 
-from dale.apps.compose import ChannelBackend, Verifier, compose_for
+from dale.apps.compose import ChannelBackend, Verifier, compose_for, resolve_customer
 from dale.apps.demo import settings as demo_settings
 from dale.apps.demo.control import SqlControl
 from dale.apps.demo.counters import SqlCounters
-from dale.apps.demo.ledger import SqlSpendLedger, cost_micros, reference_request
+from dale.apps.demo.ledger import SqlSpendLedger, cost_micros, quotes_statement, reference_request
 from dale.apps.demo.prices import PRICES
 from dale.apps.demo.settings import DemoSettings
 from dale.apps.demo.transcripts import Row, SqlTranscripts
@@ -63,7 +63,8 @@ from dale.erp_sim.infrastructure.facade import SqlVisitorCustomers
 from dale.erp_sim.infrastructure.seed.el_hornero import SLUG
 from dale.erp_sim.public import ErpFacade, SessionCustomer, VisitorCustomers
 from dale.shared.clock import Clock
-from dale.shared.errors import ErrorCode, Failure, message_for
+from dale.shared.errors import Failure
+from dale.shared.failure_log import fail_closed
 
 ADMIT_SECONDS: Final = 1.0  # how long the step-6 answer is kept (log D93)
 RETENTION = demo_settings.COUNTS["retention_days"][0]
@@ -155,7 +156,9 @@ class Policy:
             if self._switch.paused() or not self._ledger.has_room(self._settings, self._reference):
                 return WebErrorCode.DEMO_PAUSED
         except Exception as error:  # fail closed (O4, O5)
-            log.warning("demo admit read failed: %s", type(error).__name__)
+            fail_closed(
+                log, "demo admit read failed", error, level=logging.WARNING, quotes=quotes_statement
+            )
             return WebErrorCode.DEMO_PAUSED
         return None
 
@@ -206,7 +209,7 @@ def settings_error(
     company: str, demo: DemoSettings, settings: ModelSettings = MODEL_SETTINGS
 ) -> str | None:
     """Why demo mode must not start, checked before any engine is built."""
-    if company != SLUG:  # the reseed removes only El Hornero's visitors (review of slice 3)
+    if company != SLUG:  # the reseed removes only El Hornero's visitors
         return f"DALE_WEB_COMPANY must be {SLUG} in demo mode"
     if settings.model not in PRICES:  # S4.8
         return "the configured model has no runtime price entry"
@@ -217,12 +220,9 @@ def settings_error(
 
 def template(erp: ErpFacade, company: str, code: str) -> SessionCustomer | tuple[int, str]:
     """The template customer (S14.6), or the exit code and message."""
-    found = erp.find_customer(company, code)
-    if not isinstance(found, Failure):
-        return found.value
-    if found.code is ErrorCode.CUSTOMER_NOT_FOUND:
-        return 2, f"{demo_settings.TEMPLATE} names no active customer"
-    return 1, f"{found.code.value}: {message_for(found.code)}"
+    return resolve_customer(
+        erp, company, code, not_found=f"{demo_settings.TEMPLATE} names no active customer"
+    )
 
 
 def visitor_backends(

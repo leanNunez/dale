@@ -25,11 +25,11 @@ from typing import Any, NamedTuple
 
 import sqlalchemy as sa
 
-from dale.apps.demo.tables import REASONS, control
+from dale.apps.demo.tables import REASONS, PauseReason, control
 from dale.shared.clock import Clock
 
-OPERATOR = "operator"
-PAUSE_REASONS = (OPERATOR, "reset", "deploy")
+OPERATOR = PauseReason.OPERATOR
+PAUSE_REASONS = (OPERATOR, PauseReason.RESET, PauseReason.DEPLOY)
 LOCK_NOT_AVAILABLE = "55P03"  # SQLSTATE of a lock wait past `lock_timeout`
 logger = logging.getLogger(__name__)
 

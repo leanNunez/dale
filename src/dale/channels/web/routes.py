@@ -44,6 +44,7 @@ from dale.channels.web.responses import (
     error_response,
 )
 from dale.shared.customer_input import CustomerText
+from dale.shared.failure_log import fail_closed
 
 CONVERSATION = "/v1/conversations/{conversation_id}"
 REFUSED = (WebErrorCode.RATE_LIMITED, WebErrorCode.DEMO_BUSY, WebErrorCode.CONVERSATION_BUSY)
@@ -157,6 +158,6 @@ def _write(sink: TranscriptSink | None, write: Callable[[TranscriptSink], None])
     try:
         write(sink)
     except Exception as error:
-        log.error("transcript write failed: %s", type(error).__name__)
+        fail_closed(log, "transcript write failed", error, class_only=True)  # the text is in it
         with suppress(Exception):
             sink.failed()

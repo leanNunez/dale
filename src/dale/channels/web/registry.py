@@ -67,6 +67,7 @@ from dale.channels.web.conversations import (
 )
 from dale.channels.web.demo import DemoPolicy, Visitor
 from dale.channels.web.errors import WebErrorCode
+from dale.shared.failure_log import fail_closed
 
 TOMBSTONES: Final = 10_000  # ids ended by a reset that still answer `demo_reset` (design §4)
 log = logging.getLogger(__name__)
@@ -236,7 +237,10 @@ class DemoRegistry:
         try:
             return check()
         except Exception as error:
-            log.warning("demo policy check failed: %s", type(error).__name__)
+            # the policy reads with the visitor's address and session hash: the class only
+            fail_closed(
+                log, "demo policy check failed", error, level=logging.WARNING, class_only=True
+            )
             return WebErrorCode.DEMO_PAUSED
 
     def _count_turn(self, visitor: Visitor) -> WebErrorCode | None:

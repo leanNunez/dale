@@ -25,6 +25,7 @@ from pydantic import (
 
 from dale.brain.application.take_turn import MAX_TRACE_NAME, MAX_TRACE_SUMMARY
 from dale.channels.web.errors import WebErrorCode, message_for
+from dale.shared.customer_input import MAX_CUSTOMER_TEXT
 from dale.shared.errors import ErrorCode
 from dale.shared.money import Money
 from dale.shared.shown_events import (
@@ -220,7 +221,9 @@ ProposalIdText = Annotated[UUID, BeforeValidator(_hyphenated)]
 
 class SendMessage(BaseModel):
     model_config = COMMAND
-    text: Annotated[str, Strict(), Field(min_length=1, max_length=2000), AfterValidator(_sendable)]
+    text: Annotated[
+        str, Strict(), Field(min_length=1, max_length=MAX_CUSTOMER_TEXT), AfterValidator(_sendable)
+    ]
 
 
 class PressDale(BaseModel):
