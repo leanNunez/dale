@@ -7,11 +7,15 @@ that cannot be created builds nothing."""
 import threading
 from collections.abc import Callable
 from dataclasses import replace
+from unittest.mock import Mock
+from uuid import UUID
 
 import pytest
 
 from dale.apps import web_demo
 from dale.apps.demo import settings as demo_settings
+from dale.apps.demo.ledger import cost_micros
+from dale.apps.demo.prices import PRICES
 from dale.brain.application.model_port import (
     MODEL_SETTINGS,
     AttemptTicket,
@@ -19,12 +23,15 @@ from dale.brain.application.model_port import (
     ModelSettings,
     Usage,
 )
-from dale.channels.web.conversations import PRESS_WAIT, BackendUnavailableError
+from dale.brain.application.take_turn import TurnResult
+from dale.channels.web.conversations import PRESS_WAIT, BackendUnavailableError, WebConversation
 from dale.channels.web.demo import NOTICE, Visitor
 from dale.channels.web.errors import WebErrorCode
 from dale.erp_sim.public import SessionCustomer
+from dale.shared.customer_input import CustomerText
 from dale.shared.errors import ErrorCode, Failure, Result
 from tests.unit.apps.demo.test_settings import REQUIRED
+from tests.unit.channels.web.test_conversations import HELLO, FakeBackend
 from tests.unit.channels.web.test_demo_registry import Clock
 
 PAUSED = WebErrorCode.DEMO_PAUSED
@@ -242,3 +249,20 @@ def test_a_visitor_that_cannot_be_created_builds_nothing() -> None:  # S14.5
         build()
     assert raised.value.code is ErrorCode.RULES_UNAVAILABLE
     assert visitors.asked == [("el-hornero", "C-001")]
+
+
+def test_a_requests_cost_is_its_calls_at_the_runtime_price() -> None:  # design §12, log D105
+    calls = [Usage(100, 20, 3, 400), Usage(10, 2, 0, 50)]
+    each = [cost_micros(u, PRICES[MODEL_SETTINGS.model]) for u in calls]
+    assert web_demo.cost_of(calls) == sum(each) and min(each) > 0 and web_demo.cost_of([]) == 0
+
+
+def test_a_reply_saves_the_text_then_its_events_usage_and_error_in_one_write() -> None:  # D102
+    store, ref, used = Mock(), UUID(int=5), (Usage(1, 1, 0, 0),)
+    backend = FakeBackend([TurnResult((HELLO,), ErrorCode.MODEL_UNAVAILABLE, used)])
+    reply = WebConversation(ref, backend).turn(CustomerText("hola"))
+    saved = web_demo.Transcripts(store)
+    saved.replied(ref, "hola", reply.envelope, used)
+    saved.replied(ref, None, reply.envelope, ())  # a press has no text
+    kinds = [[kind for kind, _ in call.args[1]] for call in store.add.call_args_list]
+    assert kinds == [["customer_text", "event", "usage", "error"], ["event", "error"]]

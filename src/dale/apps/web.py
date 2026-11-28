@@ -69,6 +69,7 @@ from dale.channels.web.conversations import (
 )
 from dale.channels.web.demo import NOTICE
 from dale.channels.web.guard import AllowList
+from dale.channels.web.request_log import RequestLog
 from dale.erp_sim.infrastructure.facade import SqlErpFacade
 from dale.erp_sim.public import ErpFacade
 from dale.shared.clock import Clock, SystemClock
@@ -322,7 +323,8 @@ def served_app(
         return who
     found = web_demo.registry(engine, demo, who, ComposedBackend, verifier, seconds, clock)
     sink = web_demo.Transcripts(SqlTranscripts(engine, clock))  # on the app engine (log D103)
-    return create_app(config.allow, ready, config.page, found, NOTICE, demo.session_secret, sink)
+    app = create_app(config.allow, ready, config.page, found, NOTICE, demo.session_secret, sink)
+    return RequestLog(app, web_demo.cost_of)  # one JSON line per `/v1` request (log D105)
 
 
 if __name__ == "__main__":

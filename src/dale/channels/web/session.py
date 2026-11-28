@@ -25,6 +25,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from dale.channels.web.client import STATE_KEY
 from dale.channels.web.demo import VISITOR_KEY, Visitor
 from dale.channels.web.errors import WebErrorCode
+from dale.channels.web.request_log import note
 from dale.channels.web.routes import error_response
 
 COOKIE: Final = "__Host-dale_session"
@@ -80,7 +81,9 @@ class SessionLayer:
         if token is None:
             token = new_token()
             send = _setting(token, send)
-        state = {**state, VISITOR_KEY: Visitor(session_hash(self._key, token), state[STATE_KEY])}
+        visitor = Visitor(session_hash(self._key, token), state[STATE_KEY])
+        note(visitor)  # its keyed hash, for the request's log line (design §12)
+        state = {**state, VISITOR_KEY: visitor}
         headers = [h for h in scope["headers"] if h[0] != b"cookie"]
         await self.app({**scope, "headers": headers, "state": state}, receive, send)
 

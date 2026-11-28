@@ -18,7 +18,8 @@ mode to `registry`, which builds a `DemoRegistry`, never an `InMemoryRegistry` (
   (O3; log D94, D100).
 - **Transcripts** (O9, DD40; log D102, D103). `Transcripts`, the channel's `TranscriptSink`,
   writes each event as sent, one `usage` row per model call priced by the ledger's `cost_micros`
-  and the reply's `error` code; `failures` is for the heartbeat (slice 12a).
+  and the reply's `error` code; `failures` is for the heartbeat (slice 12a). `cost_of` prices a
+  request's calls the same way for its log line (log D105).
 - **Startup** (S14.6, S4.8). `settings_error` refuses a company other than El Hornero (the
   reseed removes only its visitors), a model with no runtime price and a retention other than
   the notice's; `template` refuses a template that names no active customer.
@@ -194,6 +195,11 @@ class Transcripts:
     def _usage(self, used: Usage) -> dict[str, object]:
         cost = cost_micros(used, self._prices)
         return {"model": self._model, **dataclasses.asdict(used), "cost_micros": cost}
+
+
+def cost_of(usage: Sequence[Usage], settings: ModelSettings = MODEL_SETTINGS) -> int:
+    """A request's model calls at the runtime price, for its log line (design §12)."""
+    return sum(cost_micros(used, PRICES[settings.model]) for used in usage)
 
 
 def settings_error(

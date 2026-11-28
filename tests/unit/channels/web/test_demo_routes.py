@@ -6,6 +6,7 @@ releases what an earlier step took; each turn passes the `admit` hook."""
 import inspect
 import threading
 from typing import Any
+from unittest.mock import Mock
 
 import httpx2 as httpx
 import pytest
@@ -60,8 +61,8 @@ PAUSED, LIMITED = WebErrorCode.DEMO_PAUSED, WebErrorCode.RATE_LIMITED
 OTHER = {**SENT, "cookie": f"{COOKIE}={'B' * 42}A"}  # another session's canonical token
 
 
-def served(registry: DemoRegistry) -> TestClient:
-    app = create_app(AllowList.loopback(8000), lambda: True, None, registry, NOTICE, KEY)
+def served(registry: DemoRegistry, sink: Mock | None = None) -> TestClient:
+    app = create_app(AllowList.loopback(8000), lambda: True, None, registry, NOTICE, KEY, sink)
     return TestClient(app, SITE, client=(PEER, 1), raise_server_exceptions=False)
 
 
@@ -477,3 +478,60 @@ def test_a_local_conversation_has_no_hook() -> None:  # log D78: local mode is u
     backend = FakeBackend([said([HELLO])] * 21)
     talk = InMemoryRegistry(lambda: backend).create()
     assert [talk.turn(CustomerText("hola")).status for _ in range(21)] == [200] * 21
+
+
+def sunk(
+    policy: Policy, held: int = 0, concurrent: int = 4, limit: int = 20
+) -> tuple[list[FakeBackend], Mock, TestClient, str]:
+    made, registry = turns(policy, held, concurrent, limit)
+    sink = Mock()
+    client = served(registry, sink)
+    conversation = start(client).json()["conversation_id"]
+    return made, sink, client, f"/v1/conversations/{conversation}/messages"
+
+
+def written(sink: Mock) -> list[tuple[str | None, list[str], str | None]]:
+    found = [call.args[1:3] for call in sink.replied.call_args_list]
+    return [(t, [e.type for e in r.events], r.error and r.error.code.value) for t, r in found]
+
+
+def say(client: TestClient, path: str) -> tuple[int, str | None]:
+    return answer(client.post(path, headers=SENT, json={"text": "quiero yerba"}))
+
+
+@pytest.mark.parametrize(
+    ("limit", "concurrent", "by_ip", "code"),
+    [(0, 4, None, "rate_limited"), (20, 4, LIMITED, "rate_limited"), (20, 0, None, "demo_busy")],
+)
+def test_a_turn_the_registry_refuses_leaves_no_transcript_row(
+    limit: int, concurrent: int, by_ip: WebErrorCode | None, code: str
+) -> None:  # the turn limit, the address limit, no free slot (log D102)
+    policy = Policy()
+    policy.turns = by_ip
+    _, sink, client, path = sunk(policy, 0, concurrent, limit)
+    assert say(client, path)[1] == code
+    sink.replied.assert_not_called()
+
+
+def test_a_turn_on_a_busy_conversation_leaves_no_row_and_the_running_turn_does() -> None:
+    made, sink, client, path = sunk(Policy(), held=1)
+    first = threading.Thread(target=say, args=(client, path), daemon=True)
+    first.start()
+    assert made[0].entered.wait(WAIT)
+    assert say(client, path) == (409, "conversation_busy")
+    sink.replied.assert_not_called()
+    made[0].release.set()
+    first.join(WAIT)
+    assert written(sink) == [("quiero yerba", ["ProposalSummary"], None)]  # once, text and reply
+
+
+def test_an_exception_that_escapes_the_turn_leaves_the_text_and_internal_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(self: WebConversation, said: CustomerText) -> Reply:
+        raise RuntimeError("quiero yerba")  # a bug past `step`, its message quoting the customer
+
+    monkeypatch.setattr(WebConversation, "turn", broken)
+    _, sink, client, path = sunk(Policy())
+    assert say(client, path) == (500, "internal_error")
+    assert written(sink) == [("quiero yerba", [], "internal_error")]  # the code, not the text
