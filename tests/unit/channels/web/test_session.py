@@ -17,10 +17,10 @@ from starlette.types import Receive, Scope, Send
 
 from dale.channels.web.app import create_app
 from dale.channels.web.conversations import InMemoryRegistry
-from dale.channels.web.demo import NOTICE, Visitor
+from dale.channels.web.demo import NOTICE, VISITOR_KEY, Visitor
 from dale.channels.web.errors import WebErrorCode
 from dale.channels.web.guard import AllowList, RequestGuard
-from dale.channels.web.session import COOKIE, VISITOR_KEY, SessionLayer
+from dale.channels.web.session import COOKIE, SessionLayer
 from tests.unit.channels.web.test_conversations import HELLO, PID, FakeBackend, said
 from tests.unit.channels.web.test_guard import rejected
 

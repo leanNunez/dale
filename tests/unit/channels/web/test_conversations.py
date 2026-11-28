@@ -2,22 +2,30 @@
 verify step (D16, W3, W12, W13, W17)."""
 
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import date
-from typing import Any
+from typing import Any, ClassVar
 from uuid import UUID
 
 import pytest
+from starlette.testclient import TestClient
 
 from dale.brain.application.take_turn import ToolCallTrace, TurnResult
-from dale.channels.web.contract import VerdictIssued
+from dale.channels.web.app import create_app
+from dale.channels.web.contract import ResponseEnvelope, VerdictIssued
 from dale.channels.web.conversations import (
+    Code,
     ConversationRegistry,
     InMemoryRegistry,
     Reply,
     WebBackend,
     WebConversation,
 )
+from dale.channels.web.demo import NOTICE, Visitor
+from dale.channels.web.errors import WebErrorCode
+from dale.channels.web.guard import AllowList
+from dale.channels.web.session import COOKIE, session_hash
 from dale.shared.customer_input import CustomerText, KeyPress
 from dale.shared.errors import HTTP_STATUS, ErrorCode
 from dale.shared.ids import OrderId, ProposalId
@@ -179,7 +187,7 @@ class DictRegistry:
     def __init__(self, backend: WebBackend) -> None:
         self.backend, self.made = backend, dict[UUID, WebConversation]()
 
-    def create(self) -> WebConversation:
+    def create(self, visitor: Visitor | None = None) -> WebConversation:
         made = WebConversation(UUID(int=len(self.made) + 1), self.backend)
         self.made[made.id] = made
         return made
@@ -187,17 +195,24 @@ class DictRegistry:
     def get(self, conversation_id: UUID) -> WebConversation | None:
         return self.made.get(conversation_id)
 
+    @contextmanager
+    def using(
+        self, conversation_id: UUID, visitor: Visitor | None = None
+    ) -> Iterator[WebConversation | Code]:
+        yield self.made.get(conversation_id, WebErrorCode.CONVERSATION_NOT_FOUND)
+
 
 def _talk(registry: ConversationRegistry) -> Reply | None:
     created = registry.create()
-    found = registry.get(created.id)
-    return None if found is None else found.turn(CustomerText("hola"))
+    assert isinstance(created, WebConversation)
+    with registry.using(created.id) as found:
+        return found.turn(CustomerText("hola")) if isinstance(found, WebConversation) else None
 
 
 @pytest.mark.parametrize("swap", [False, True])
 def test_any_registry_implementing_the_port_works_unchanged(swap: bool) -> None:  # S17.1
     backend = FakeBackend([said([HELLO])])
-    registry: ConversationRegistry = (
+    registry: DictRegistry | InMemoryRegistry = (
         DictRegistry(backend) if swap else InMemoryRegistry(lambda: backend)
     )
 
@@ -205,6 +220,152 @@ def test_any_registry_implementing_the_port_works_unchanged(swap: bool) -> None:
 
     assert reply is not None and reply.status == 200
     assert registry.get(UUID(int=999)) is None
+
+
+def test_with_no_visitor_a_registry_yields_the_conversation_or_not_found() -> None:  # S17.6
+    """The v0.3 port in local mode: the visitor is `None` and v0.2's rule holds (B65, DD43)."""
+    registry = InMemoryRegistry(FakeBackend)
+    first = registry.create(visitor=None)
+    with registry.using(first.id, None) as found, registry.using(UUID(int=999)) as unknown:
+        assert (found, unknown) == (first, WebErrorCode.CONVERSATION_NOT_FOUND)
+
+    second = registry.create()
+
+    with registry.using(first.id, None) as retired, registry.using(second.id, None) as live:
+        assert (retired, live) == (WebErrorCode.CONVERSATION_NOT_FOUND, second)
+
+
+class LendingRegistry:
+    """A test registry implementing the v0.3 port (S17.1): it logs the visitor of each call and
+    when each lent conversation comes back, and answers `refused` when it is set."""
+
+    def __init__(self) -> None:
+        self.made: dict[UUID, WebConversation] = {}
+        self.log: list[tuple[str, Visitor | None, int]] = []
+        self.backends: list[FakeBackend] = []
+        self.refused: Code | None = None
+
+    def create(self, visitor: Visitor | None = None) -> WebConversation | Code:
+        self.log.append(("create", visitor, self.ran()))
+        if self.refused is not None:
+            return self.refused
+        self.backends.append(FakeBackend([said([HELLO])]))
+        made = WebConversation(UUID(int=len(self.made) + 1), self.backends[-1])
+        self.made[made.id] = made
+        return made
+
+    @contextmanager
+    def using(
+        self, conversation_id: UUID, visitor: Visitor | None = None
+    ) -> Iterator[WebConversation | Code]:
+        self.log.append(("using", visitor, self.ran()))
+        found = self.made.get(conversation_id, WebErrorCode.CONVERSATION_NOT_FOUND)
+        try:
+            yield found if self.refused is None else self.refused
+        finally:
+            self.log.append(("returned", visitor, self.ran()))
+
+    def ran(self) -> int:
+        return sum(len(b.said) + len(b.pressed) for b in self.backends)
+
+
+BODY = {"messages": {"text": "hola"}, "confirm": {"proposal_id": str(PID)}}
+BODY["cancel"] = BODY["confirm"]
+SITE, PEER, KEY, TOKEN = "http://127.0.0.1:8000", "192.0.2.10", b"k" * 32, "A" * 43
+SENT = {"origin": SITE, "content-type": "application/json", "cookie": f"{COOKIE}={TOKEN}"}
+
+
+def lent_host(registry: LendingRegistry, demo: bool) -> TestClient:
+    modes = (NOTICE, KEY) if demo else ()
+    app = create_app(AllowList.loopback(8000), lambda: True, None, registry, *modes)
+    return TestClient(app, SITE, client=(PEER, 1), raise_server_exceptions=False)
+
+
+@pytest.mark.parametrize("demo", [False, True])
+def test_a_registry_implementing_the_port_runs_the_host_unchanged(demo: bool) -> None:  # S17.1
+    """Routes pass the session layer's visitor (`None` in local mode, which has no layer), and a
+    turn runs while its conversation is lent, so the registry can count it in flight (DD43)."""
+    registry = LendingRegistry()
+    client = lent_host(registry, demo)
+
+    created = client.post("/v1/conversations", headers=SENT, content=b"{}")
+    talk = created.json()["conversation_id"]
+    turn = client.post(f"/v1/conversations/{talk}/messages", headers=SENT, json={"text": "hola"})
+
+    assert (created.status_code, turn.status_code) == (201, 200)
+    who = Visitor(session_hash(KEY, TOKEN), PEER) if demo else None
+    assert registry.log == [("create", who, 0), ("using", who, 0), ("returned", who, 1)]
+
+
+class SpyEnvelope(ResponseEnvelope):
+    """An envelope that records the moment it is serialized."""
+
+    log: ClassVar[list[str]] = []
+
+    def model_dump_json(self, **options: Any) -> str:
+        self.log.append("serialized")
+        return super().model_dump_json(**options)
+
+
+class SpyConversation(WebConversation):
+    def turn(self, said: CustomerText) -> Reply:
+        body = SpyEnvelope(
+            conversation_id=self.id, seq=0, events=(), pending_proposal_id=None, error=None
+        )
+        return Reply(body, 200)
+
+
+class SpyRegistry(LendingRegistry):
+    """Lends a `SpyConversation` and records when the lending ends."""
+
+    def create(self, visitor: Visitor | None = None) -> WebConversation | Code:
+        made = SpyConversation(UUID(int=1), FakeBackend([]))
+        self.made[made.id] = made
+        return made
+
+    @contextmanager
+    def using(
+        self, conversation_id: UUID, visitor: Visitor | None = None
+    ) -> Iterator[WebConversation | Code]:
+        with super().using(conversation_id, visitor) as found:
+            yield found
+        SpyEnvelope.log.append("exited")
+
+
+def test_the_reply_is_serialized_before_the_lending_ends() -> None:  # DD43, log D76
+    """A registry counting a request in flight must count it until the reply is built."""
+    registry = SpyRegistry()
+    talk = registry.create()
+    assert isinstance(talk, WebConversation)
+    SpyEnvelope.log.clear()
+
+    response = lent_host(registry, demo=False).post(
+        f"/v1/conversations/{talk.id}/messages", headers=SENT, json={"text": "hola"}
+    )
+
+    assert response.status_code == 200
+    assert SpyEnvelope.log == ["serialized", "exited"]
+
+
+@pytest.mark.parametrize("refused", [WebErrorCode.DEMO_BUSY, WebErrorCode.DEMO_RESET])
+@pytest.mark.parametrize("action", ["messages", "confirm", "cancel"])
+def test_a_code_from_the_registry_is_the_answer_and_runs_nothing(
+    refused: WebErrorCode, action: str
+) -> None:
+    registry = LendingRegistry()
+    client = lent_host(registry, demo=True)
+    talk = client.post("/v1/conversations", headers=SENT, content=b"{}").json()["conversation_id"]
+    registry.refused = refused
+
+    responses = [
+        client.post("/v1/conversations", headers=SENT, content=b"{}"),
+        client.post(f"/v1/conversations/{talk}/{action}", headers=SENT, json=BODY[action]),
+    ]
+
+    for response in responses:
+        assert response.status_code == {"demo_busy": 503, "demo_reset": 410}[refused]
+        assert response.json()["error"]["code"] == refused and response.json()["events"] == []
+    assert registry.ran() == 0 and len(registry.made) == 1
 
 
 def test_seq_increases_by_one_per_event_from_one() -> None:  # W3, S3.2

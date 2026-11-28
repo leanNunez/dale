@@ -7,6 +7,7 @@ start when its setting differs (slice 9e).
 """
 
 from dataclasses import dataclass, field
+from typing import Final
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,6 +17,7 @@ class Notice:
 
 
 NOTICE = Notice(version=1, retention_days=30)
+VISITOR_KEY: Final = "visitor"  # the session layer's key in the scope's state (log D72, D76)
 
 
 @dataclass(frozen=True, slots=True)

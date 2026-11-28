@@ -23,13 +23,12 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from dale.channels.web.client import STATE_KEY
-from dale.channels.web.demo import Visitor
+from dale.channels.web.demo import VISITOR_KEY, Visitor
 from dale.channels.web.errors import WebErrorCode
 from dale.channels.web.routes import error_response
 
 COOKIE: Final = "__Host-dale_session"
 ATTRIBUTES: Final = "HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=86400"  # log D18
-VISITOR_KEY: Final = "visitor"
 CREATE: Final = "/v1/conversations"
 TOKEN_BYTES: Final = 32
 MIN_KEY: Final = 32
