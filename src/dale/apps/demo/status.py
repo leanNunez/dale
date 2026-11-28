@@ -17,6 +17,7 @@ import sqlalchemy as sa
 
 from dale.apps.demo import tables as t
 from dale.apps.demo.control import ControlState, state_of
+from dale.apps.demo.counters import IP_TURNS
 from dale.apps.demo.ledger import DAY_ZONE, spend_day_of
 from dale.shared.clock import Clock
 
@@ -85,6 +86,11 @@ def report(engine: sa.Engine, clock: Clock, cap: int | None) -> list[Field]:
     def count(*where: sa.ColumnElement[bool]) -> Reader:
         return lambda conn: str(conn.scalar(sa.select(sa.func.count()).where(*where)))
 
+    def turns(conn: sa.Connection) -> str:  # every admitted turn counts once on its IP's row
+        k = t.counter.c
+        total = sa.select(sa.func.coalesce(sa.func.sum(k.count), 0))
+        return str(conn.scalar(total.where(k.day == today, k.kind == IP_TURNS)))
+
     def kinds(conn: sa.Connection) -> str:
         k = t.counter.c
         query = sa.select(k.kind, sa.func.sum(k.count)).where(k.day == today).group_by(k.kind)
@@ -102,6 +108,7 @@ def report(engine: sa.Engine, clock: Clock, cap: int | None) -> list[Field]:
         "heartbeat": heartbeat,
         "host": host,
         "conversations today": count(t.transcript.c.started_at >= midnight),
+        "turns today": turns,
         "errors in the last 24 h": count(e.kind == "error", e.at >= now - timedelta(days=1)),
         "counters today": kinds,
     }
