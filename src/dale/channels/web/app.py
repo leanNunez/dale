@@ -10,7 +10,8 @@ fixed message, never with the exception text, which goes only to the log. `/docs
 `/openapi.json` are off, there is no CORS middleware and no trailing-slash redirect (`/health/` is
 unknown, and no `Location` echoes the `Host`). The built page is served from the same origin when
 its directory exists; until it is built, `/` answers `not_found` like any unknown path. Demo mode
-adds the session layer (`session.py`) between the guard and the routes; local mode sets no cookie.
+adds the session layer (`session.py`) between the guard and the routes, and may take a transcript
+sink (O9); local mode sets no cookie and writes no transcript.
 """
 
 import logging
@@ -31,7 +32,7 @@ from dale.channels.web.contract import (
     ResponseEnvelope,
 )
 from dale.channels.web.conversations import ConversationRegistry
-from dale.channels.web.demo import Notice
+from dale.channels.web.demo import Notice, TranscriptSink
 from dale.channels.web.errors import WebErrorCode
 from dale.channels.web.guard import AllowList, RequestGuard
 from dale.channels.web.routes import add_routes, envelope_response, error_response
@@ -63,7 +64,11 @@ async def _unexpected(request: Request, error: Exception) -> Response:
 
 
 def build_api(
-    ready: Ready, page: Path | None, registry: ConversationRegistry, demo: Notice | None = None
+    ready: Ready,
+    page: Path | None,
+    registry: ConversationRegistry,
+    demo: Notice | None = None,
+    transcripts: TranscriptSink | None = None,
 ) -> FastAPI:
     """The routes and handlers without the guard (`create_app` adds it). `demo` is the notice of
     demo mode, which the page reads to show its banner; `None` is local mode (DD42)."""
@@ -103,7 +108,7 @@ def build_api(
         )
         return envelope_response(empty, 200)
 
-    add_routes(api, registry, demo)
+    add_routes(api, registry, demo, transcripts)
     # The mount is the last thing done here: it matches every path, so every route, those of
     # later slices included, must be registered above it.
     if page is not None and page.is_dir():
@@ -118,12 +123,16 @@ def create_app(
     registry: ConversationRegistry,
     demo: Notice | None = None,
     session_key: bytes | None = None,
+    transcripts: TranscriptSink | None = None,
 ) -> RequestGuard:
     """The guarded application. Demo mode (a notice) needs the session key, local mode takes
-    none: demo mode adds the guard's client IP step (DD36) and the session layer (DD34)."""
+    none: demo mode adds the guard's client IP step (DD36) and the session layer (DD34).
+    `transcripts` is demo mode's sink; local mode takes none."""
     if (demo is None) != (session_key is None):
         raise ValueError("demo mode needs a session key, and local mode takes none")
-    app: ASGIApp = build_api(ready, page, registry, demo)
+    if demo is None and transcripts is not None:
+        raise ValueError("local mode writes no transcripts")
+    app: ASGIApp = build_api(ready, page, registry, demo, transcripts)
     if session_key is not None:
         app = SessionLayer(app, session_key)
     return RequestGuard(app, allow, demo=demo is not None)

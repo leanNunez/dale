@@ -276,16 +276,16 @@ def test_only_the_create_route_reads_the_mode_and_none_reads_the_control_state()
     held = {r.path: set(inspect.getclosurevars(r.endpoint).nonlocals) for r in routes}
     talk = "/v1/conversations/{conversation_id}"
     assert held == {
-        "/v1/conversations": {"create", "accepted"},  # `create` holds the registry only
-        f"{talk}/messages": {"registry"},
-        f"{talk}/confirm": {"registry"},
-        f"{talk}/cancel": {"registry"},
+        "/v1/conversations": {"create", "accepted"},  # `create`: the registry and the sink
+        f"{talk}/messages": {"registry", "sink"},  # the transcript sink (O9, log D102)
+        f"{talk}/confirm": {"registry", "sink"},
+        f"{talk}/cancel": {"registry", "sink"},
         "/v1/contract": {"demo"},
         "/health": {"ready"},
     }
     local = build_api(lambda: True, None, DemoRegistry(Factory(), Policy()))
     create = next(r for r in local.routes if isinstance(r, APIRoute) and r.name == "create")
-    assert set(inspect.getclosurevars(create.endpoint).nonlocals) == {"registry"}
+    assert set(inspect.getclosurevars(create.endpoint).nonlocals) == {"registry", "demo", "sink"}
     assert not [m for m in (routes_module, app_module) if "DemoPolicy" in vars(m)]
 
 

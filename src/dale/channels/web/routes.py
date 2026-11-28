@@ -8,16 +8,20 @@ it from the page. `SendMessage` becomes only `CustomerText`, so typed text, "dal
 reaches the model and never a confirm (S6.2); only `/confirm` presses. Every route hands the
 registry the visitor the session layer put in the request's state, `None` in local mode. In demo
 mode the create route also parses `StartConversation` (step 4 of design §4), the one place a
-route reads the mode; every other demo step comes from the registry (log D78).
+route reads the mode; every other demo step comes from the registry (log D78). Demo mode's
+transcript sink gets the head row once a create has built its conversation, and the customer text
+and the reply of each request the registry lent, inside `using` (O9; log D102).
 """
 
 import logging
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from uuid import UUID
 
 from fastapi import FastAPI, Request, Response
 from pydantic_core import PydanticSerializationError
 
+from dale.brain.application.model_port import Usage
 from dale.channels.web.contract import (
     CancelProposal,
     PressDale,
@@ -31,13 +35,14 @@ from dale.channels.web.conversations import (
     Reply,
     WebConversation,
 )
-from dale.channels.web.demo import VISITOR_KEY, Notice, Visitor
+from dale.channels.web.demo import VISITOR_KEY, Notice, TranscriptSink, Visitor
 from dale.channels.web.errors import WebErrorCode, status_for
 from dale.channels.web.guard import error_envelope
 from dale.shared.customer_input import CustomerText
 from dale.shared.errors import ErrorCode
 
 CONVERSATION = "/v1/conversations/{conversation_id}"
+REFUSED = (WebErrorCode.RATE_LIMITED, WebErrorCode.DEMO_BUSY, WebErrorCode.CONVERSATION_BUSY)
 log = logging.getLogger(__name__)
 
 
@@ -54,18 +59,28 @@ def error_response(
     return envelope_response(error_envelope(code), status_for(code), headers)
 
 
-def add_routes(api: FastAPI, registry: ConversationRegistry, demo: Notice | None = None) -> None:
+def add_routes(
+    api: FastAPI,
+    registry: ConversationRegistry,
+    demo: Notice | None = None,
+    sink: TranscriptSink | None = None,
+) -> None:
     """Sync handlers: FastAPI runs them on its threadpool, since the brain, the database and the
-    verifier all block (D12). `demo` is read here only, for the create route (log D78)."""
+    verifier all block (D12). `demo` is read here only, for the create route (log D78); `sink`
+    is demo mode's transcript sink, `None` writes nothing."""
 
     def create(request: Request) -> Response:
         """A new conversation for the fixed customer; local mode ignores any body (S14.2)."""
+        visitor = _visitor(request)
         try:
-            talk = registry.create(_visitor(request))
+            talk = registry.create(visitor)
         except BackendUnavailableError as error:
             return error_response(error.code)
         if not isinstance(talk, WebConversation):
             return error_response(talk)
+        if demo is not None and visitor is not None:  # the version the create was checked for
+            made, hashed, version = talk, visitor.session_hash, demo.version
+            _write(sink, lambda s: s.opened(made.id, made.brain_conversation_id, hashed, version))
         new = ResponseEnvelope(
             conversation_id=talk.id, seq=0, events=(), pending_proposal_id=None, error=None
         )
@@ -88,7 +103,9 @@ def add_routes(api: FastAPI, registry: ConversationRegistry, demo: Notice | None
     @api.post(f"{CONVERSATION}/messages")
     def message(conversation_id: UUID, command: SendMessage, request: Request) -> Response:
         said = CustomerText(command.text)
-        return _answer(registry, conversation_id, request, lambda talk: talk.turn(said))
+        return _answer(
+            registry, conversation_id, request, lambda t: t.turn(said), sink, command.text
+        )
 
     @api.post(f"{CONVERSATION}/confirm")
     def confirm(conversation_id: UUID, command: PressDale, request: Request) -> Response:
@@ -96,13 +113,13 @@ def add_routes(api: FastAPI, registry: ConversationRegistry, demo: Notice | None
         carries only the id, the gate confirms only the pending one, and the order is built from
         the stored proposal (S7.4)."""
         proposal = command.proposal_id
-        return _answer(registry, conversation_id, request, lambda talk: talk.press(proposal))
+        return _answer(registry, conversation_id, request, lambda t: t.press(proposal), sink)
 
     @api.post(f"{CONVERSATION}/cancel")
     def cancel(conversation_id: UUID, command: CancelProposal, request: Request) -> Response:
         """Clears the pending proposal only; the database is not touched (S7.6)."""
         proposal = command.proposal_id
-        return _answer(registry, conversation_id, request, lambda talk: talk.cancel(proposal))
+        return _answer(registry, conversation_id, request, lambda t: t.cancel(proposal), sink)
 
 
 def _visitor(request: Request) -> Visitor | None:
@@ -117,19 +134,40 @@ def _answer(
     conversation_id: UUID,
     request: Request,
     run: Callable[[WebConversation], Reply],
+    sink: TranscriptSink | None = None,
+    said: str | None = None,
 ) -> Response:
     """The registry's code answers an id it refuses: one this host does not hold, one from before
     a restart included, is not found (S17.2). The request runs and is serialized inside `using`,
     before it is sent: a reply that cannot be withdraws its pending proposal, which the customer
-    never saw, and answers `internal_error` (B66)."""
+    never saw, and answers `internal_error` (B66). The sink writes then, never a refusal (D102)."""
     with registry.using(conversation_id, _visitor(request)) as talk:
         if not isinstance(talk, WebConversation):
             return error_response(talk)
-        reply = run(talk)
+        saved, used = error_envelope(WebErrorCode.INTERNAL_ERROR), tuple[Usage, ...]()  # if unsent
         try:
+            reply = run(talk)
+            used = reply.usage
             body = reply.envelope.model_dump_json()
+            saved = reply.envelope
         except PydanticSerializationError as error:  # its text is the customer's: never logged
             talk.withdraw(reply.envelope.pending_proposal_id)
             log.error("reply of conversation %s not sent: %s", talk.id, type(error).__name__)
             return error_response(WebErrorCode.INTERNAL_ERROR)
+        finally:  # the text with the reply, one write; an exception leaves the text and the code
+            if not saved.error or saved.error.code not in REFUSED:  # refused: no row (D102)
+                _write(sink, lambda s: s.replied(talk.id, said, saved, used))
     return Response(body, status_code=reply.status, media_type="application/json")
+
+
+def _write(sink: TranscriptSink | None, write: Callable[[TranscriptSink], None]) -> None:
+    """A write that raises is logged by type only (a driver error quotes its parameters, the
+    customer's text), counted, and changes nothing else: the reply goes as built (O9, DD40)."""
+    if sink is None:
+        return
+    try:
+        write(sink)
+    except Exception as error:
+        log.error("transcript write failed: %s", type(error).__name__)
+        with suppress(Exception):
+            sink.failed()

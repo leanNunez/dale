@@ -16,17 +16,22 @@ mode to `registry`, which builds a `DemoRegistry`, never an `InMemoryRegistry` (
   it in slice 12a. Step 8 (`count_create`, `count_turn`) goes to `Counters`, in production
   `Limits` over the daily SQL counters: a refusal is `rate_limited`, a store error `demo_paused`
   (O3; log D94, D100).
+- **Transcripts** (O9, DD40; log D102, D103). `Transcripts`, the channel's `TranscriptSink`,
+  writes each event as sent, one `usage` row per model call priced by the ledger's `cost_micros`
+  and the reply's `error` code; `failures` is for the heartbeat (slice 12a).
 - **Startup** (S14.6, S4.8). `settings_error` refuses a company other than El Hornero (the
   reseed removes only its visitors), a model with no runtime price and a retention other than
   the notice's; `template` refuses a template that names no active customer.
 """
 
+import dataclasses
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
 from typing import Final, Protocol
+from uuid import UUID
 
 import sqlalchemy as sa
 
@@ -34,9 +39,10 @@ from dale.apps.compose import ChannelBackend, Verifier, compose_for
 from dale.apps.demo import settings as demo_settings
 from dale.apps.demo.control import SqlControl
 from dale.apps.demo.counters import SqlCounters
-from dale.apps.demo.ledger import SqlSpendLedger, reference_request
+from dale.apps.demo.ledger import SqlSpendLedger, cost_micros, reference_request
 from dale.apps.demo.prices import PRICES
 from dale.apps.demo.settings import DemoSettings
+from dale.apps.demo.transcripts import Row, SqlTranscripts
 from dale.brain.application.model_port import (
     MODEL_SETTINGS,
     AttemptGate,
@@ -47,6 +53,7 @@ from dale.brain.application.model_port import (
     Usage,
 )
 from dale.brain.infrastructure.anthropic_model import AnthropicModel
+from dale.channels.web.contract import ResponseEnvelope
 from dale.channels.web.conversations import BackendUnavailableError, WebBackend
 from dale.channels.web.demo import NOTICE, Visitor
 from dale.channels.web.errors import WebErrorCode
@@ -156,6 +163,37 @@ class Policy:
 
     def count_turn(self, visitor: Visitor) -> WebErrorCode | None:
         return self._counters.count_turn(visitor)
+
+
+class Transcripts:
+    """The `TranscriptSink` of demo mode. A raise reaches the route, which counts it here."""
+
+    def __init__(self, store: SqlTranscripts, settings: ModelSettings = MODEL_SETTINGS) -> None:
+        self._store, self._model, self._prices = store, settings.model, PRICES[settings.model]
+        self._lock, self.failures = threading.Lock(), 0
+
+    def opened(
+        self, conversation_id: UUID, brain_id: UUID, session_hash: bytes, notice_version: int
+    ) -> None:
+        self._store.open(conversation_id, session_hash, notice_version, brain_id)
+
+    def replied(
+        self, ref: UUID, text: str | None, envelope: ResponseEnvelope, usage: Sequence[Usage]
+    ) -> None:
+        rows: list[Row] = [] if text is None else [("customer_text", {"text": text})]
+        rows += [("event", event.model_dump(mode="json")) for event in envelope.events]
+        rows += [("usage", self._usage(used)) for used in usage]
+        if envelope.error is not None:
+            rows.append(("error", {"code": envelope.error.code.value}))
+        self._store.add(ref, rows)
+
+    def failed(self) -> None:
+        with self._lock:
+            self.failures += 1
+
+    def _usage(self, used: Usage) -> dict[str, object]:
+        cost = cost_micros(used, self._prices)
+        return {"model": self._model, **dataclasses.asdict(used), "cost_micros": cost}
 
 
 def settings_error(

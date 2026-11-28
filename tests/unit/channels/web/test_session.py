@@ -9,6 +9,7 @@ import json
 import logging
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import httpx2 as httpx
 import pytest
@@ -265,6 +266,8 @@ def test_demo_mode_and_the_session_key_come_together(page: Path) -> None:
     for modes in ((NOTICE, None), (None, KEY)):
         with pytest.raises(ValueError, match="session key"):
             create_app(AllowList.loopback(PORT), lambda: True, page, registry, *modes)
+    with pytest.raises(ValueError, match="no transcripts"):  # O9: demo mode only
+        create_app(AllowList.loopback(PORT), lambda: True, page, registry, None, None, Mock())
     with pytest.raises(ValueError, match="32 bytes"):
         SessionLayer(Seen(), b"k" * 31)
 

@@ -19,10 +19,11 @@ demo turn's `admit` hook runs under (2) and takes its turn slot without waiting 
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Final, Protocol
 from uuid import UUID, uuid4
 
+from dale.brain.application.model_port import Usage
 from dale.brain.application.take_turn import TurnResult
 from dale.channels.common.backend import step
 from dale.channels.common.pending import Pending
@@ -75,7 +76,11 @@ WRAPPERS: Final[dict[type, Callable[..., WebEvent]]] = {
 
 class WebBackend(Protocol):
     """What `apps.web` wires around the shared backend: the turn's whole result (its trace too)
-    and the verdict already mapped to the channel's type (contract 11 keeps `dale.apps` out)."""
+    and the verdict already mapped to the channel's type (contract 11 keeps `dale.apps` out).
+    `brain_conversation_id` is the brain conversation's id, which the transcript names."""
+
+    @property
+    def brain_conversation_id(self) -> UUID: ...
 
     def take_turn(self, said: CustomerText) -> TurnResult: ...
 
@@ -94,10 +99,11 @@ class BackendUnavailableError(Exception):
 
 @dataclass(frozen=True)
 class Reply:
-    """One response: the envelope and its status (200, or the error code's status)."""
+    """One response: the envelope, its status (200 or the code's) and a turn's model usage."""
 
     envelope: ResponseEnvelope
     status: int
+    usage: tuple[Usage, ...] = ()
 
 
 def failed_verdict(subject: UUID | None) -> VerdictIssued:
@@ -219,7 +225,7 @@ class WebConversation:
             self.pending.after_turn(result.shown)
             if done := [e.proposal_id for e in result.shown if isinstance(e, OrderConfirmed)]:
                 events.append(self._verify(done[-1]))
-            return self._finish(events, result.failure)
+            return replace(self._finish(events, result.failure), usage=result.usage)
 
     def press(self, proposal_id: UUID) -> Reply:
         """Steps 1 and 2 of the press, in the fixed lock order (module docstring). A press that
@@ -270,6 +276,10 @@ class WebConversation:
             if proposal_id == self.pending.proposal_id:
                 self.pending.after_press(KeyPress(Key.CANCEL), None)
             return self._finish([], None)
+
+    @property
+    def brain_conversation_id(self) -> UUID:
+        return self._backend.brain_conversation_id
 
     def withdraw(self, proposal_id: UUID | None) -> None:
         """Clears `Pending` when it still holds this id: the reply that showed it never reached

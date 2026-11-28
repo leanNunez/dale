@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import date
 from typing import Any, ClassVar
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from starlette.testclient import TestClient
@@ -73,6 +73,7 @@ class FakeBackend:
         self.pressed: list[KeyPress] = []
         self.verified: list[tuple[tuple[ShownEvent, ...], UUID | None]] = []
         self.hold, self.entered, self.release = False, threading.Event(), threading.Event()
+        self.brain_conversation_id = uuid4()
 
     def _wait(self) -> None:
         if self.hold:
