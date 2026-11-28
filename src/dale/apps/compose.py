@@ -26,7 +26,7 @@ from dale.brain.infrastructure.conversation_repository import SqlConversationRep
 from dale.brain.infrastructure.handoff_repository import SqlHandoffRepository
 from dale.brain.infrastructure.proposal_repository import SqlProposalRepository
 from dale.erp_sim.infrastructure.facade import SqlErpFacade
-from dale.erp_sim.public import ErpFacade
+from dale.erp_sim.public import ErpFacade, SessionCustomer
 from dale.shared.clock import Clock
 from dale.shared.customer_input import CustomerText, KeyPress
 from dale.shared.errors import Failure, Ok, Result
@@ -110,16 +110,33 @@ def compose(
 ) -> Result[ChannelBackend]:
     """`model` is called only once the customer is resolved, so nothing reaches it first.
     `turn_seconds` is each turn's deadline; `None` (the eval harness) sets none."""
-    ids = ids or Uuid4Generator()
-    erp: ErpFacade = SqlErpFacade(engine, clock, ids)
-    found = erp.find_customer(company, customer)
+    found = SqlErpFacade(engine, clock).find_customer(company, customer)
     if isinstance(found, Failure):
         return found
-    who = found.value
+    backend = compose_for(
+        engine, found.value, model, clock, ids, verifier, channel=channel, turn_seconds=turn_seconds
+    )
+    return Ok(backend)
+
+
+def compose_for(
+    engine: sa.Engine,
+    who: SessionCustomer,
+    model: Callable[[], ModelPort],
+    clock: Clock,
+    ids: IdGenerator | None = None,
+    verifier: Verifier = run_verifier,
+    *,
+    channel: Channel,
+    turn_seconds: float | None = None,
+) -> ChannelBackend:
+    """One conversation for a customer already resolved: the fixed one, or a demo visitor."""
+    ids = ids or Uuid4Generator()
+    erp: ErpFacade = SqlErpFacade(engine, clock, ids)
     session = SessionContext(who.company_id, who.customer_id, ConversationId(uuid4()))
     proposals, handoffs = SqlProposalRepository(engine), SqlHandoffRepository(engine)
     tools = Tools(session, erp, proposals, ids, handoffs)
     rows = SqlConversationRepository(engine, clock, channel)
     system = system_blocks(who.company_name)
     turn = TakeTurn(session, model(), tools, rows, handoffs, proposals, system, turn_seconds)
-    return Ok(ChannelBackend(session, turn, ConfirmProposal(session, proposals, erp), verifier))
+    return ChannelBackend(session, turn, ConfirmProposal(session, proposals, erp), verifier)

@@ -1,0 +1,162 @@
+"""The demo wiring's own pieces (O4, O5, S14.5; log D89, D93, D94): the gate reads the kill
+switch before the ledger on every attempt, the step-6 policy caches its answer for about 1 s on
+a monotonic clock and fails closed, the step-8 counters answer `demo_paused` until slice 10, and
+a visitor that cannot be created builds nothing."""
+
+import threading
+
+import pytest
+
+from dale.apps import web_demo
+from dale.brain.application.model_port import (
+    MODEL_SETTINGS,
+    AttemptTicket,
+    ModelRequest,
+    ModelSettings,
+    Usage,
+)
+from dale.channels.web.conversations import BackendUnavailableError
+from dale.channels.web.demo import Visitor
+from dale.channels.web.errors import WebErrorCode
+from dale.erp_sim.public import SessionCustomer
+from dale.shared.errors import ErrorCode, Failure, Result
+from tests.unit.channels.web.test_demo_registry import Clock
+
+PAUSED = WebErrorCode.DEMO_PAUSED
+REQUEST = ModelRequest((), (), ({"role": "user", "content": "hola"},))
+
+
+class Switch:
+    def __init__(self, paused: bool = False) -> None:
+        self.is_paused, self.reads, self.log = paused, 0, list[str]()
+
+    def paused(self) -> bool:
+        self.reads += 1
+        self.log.append("control")
+        return self.is_paused
+
+
+class Ledger:
+    """Room or not; with `hold` set, `has_room` waits for `release` so threads pile up."""
+
+    def __init__(self, room: bool = True) -> None:
+        self.room, self.reads, self.log = room, 0, list[str]()
+        self.raises: Exception | None = None
+        self.hold, self.release = False, threading.Event()
+
+    def has_room(self, settings: ModelSettings, request: ModelRequest) -> bool:
+        self.reads += 1
+        self.log.append("room")
+        if self.hold:
+            assert self.release.wait(5)
+        if self.raises is not None:
+            raise self.raises
+        return self.room
+
+    def admit(self, settings: ModelSettings, request: ModelRequest) -> AttemptTicket | None:
+        self.log.append("admit")
+        return AttemptTicket("ticket")
+
+    def settle(self, ticket: AttemptTicket, usage: Usage | None) -> None:
+        self.log.append(f"settle {ticket.reference} {usage}")
+
+
+def policy(switch: Switch, ledger: Ledger) -> tuple[web_demo.Policy, Clock]:
+    clock = Clock()
+    return web_demo.Policy(switch, ledger, REQUEST, web_demo.FAIL_CLOSED, monotonic=clock), clock
+
+
+def test_the_gate_reads_the_switch_before_the_ledger_on_every_attempt() -> None:  # O5, S5.3
+    switch, ledger = Switch(), Ledger()
+    switch.log = ledger.log
+    gate = web_demo.Gate(switch, ledger)
+    ticket = gate.admit(MODEL_SETTINGS, REQUEST)
+    assert ticket is not None
+    gate.settle(ticket, Usage(1, 2))
+    assert gate.admit(MODEL_SETTINGS, REQUEST) is not None
+    assert ledger.log == ["control", "admit", f"settle ticket {Usage(1, 2)}", "control", "admit"]
+    switch.is_paused = True
+    assert gate.admit(MODEL_SETTINGS, REQUEST) is None  # refused: nothing sent, nothing reserved
+    assert ledger.log[4:] == ["admit", "control"] and switch.reads == 3  # no ledger admit
+
+
+@pytest.mark.parametrize(
+    ("paused", "room", "raises"),
+    [(True, True, None), (False, False, None), (False, True, RuntimeError("boom"))],
+    ids=["paused", "no room for the reference request", "the ledger raises"],
+)
+def test_the_policy_answers_demo_paused(paused: bool, room: bool, raises: Exception | None) -> None:
+    ledger = Ledger(room)
+    ledger.raises = raises
+    found, _ = policy(Switch(paused), ledger)
+    assert found.admit() is PAUSED
+
+
+def test_a_paused_demo_reads_no_ledger() -> None:  # control first, then the ledger
+    ledger = Ledger()
+    found, _ = policy(Switch(True), ledger)
+    assert found.admit() is PAUSED and ledger.reads == 0
+
+
+def test_the_policy_answer_is_kept_for_about_a_second() -> None:  # log D93: running, room
+    switch, ledger = Switch(), Ledger()
+    found, clock = policy(switch, ledger)
+    assert [found.admit() for _ in range(50)] == [None] * 50
+    switch.is_paused = True
+    clock.now += web_demo.ADMIT_SECONDS - 0.01
+    assert found.admit() is None and (switch.reads, ledger.reads) == (1, 1)  # still cached
+    clock.now += 0.01
+    assert found.admit() is PAUSED and switch.reads == 2  # read again: the pause is seen
+    switch.is_paused = False
+    assert found.admit() is PAUSED and switch.reads == 2  # a refusal is kept as long
+    clock.now += web_demo.ADMIT_SECONDS
+    assert found.admit() is None and switch.reads == 3
+
+
+def test_concurrent_requests_cost_one_read() -> None:  # log D93: thread-safe
+    ledger = Ledger()
+    ledger.hold = True
+    found, _ = policy(Switch(), ledger)
+    answers: list[WebErrorCode | None] = []
+    threads = [threading.Thread(target=lambda: answers.append(found.admit())) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    ledger.release.set()
+    for thread in threads:
+        thread.join(5)
+    assert answers == [None] * 8 and ledger.reads == 1
+
+
+def test_the_counters_fail_closed_until_slice_10() -> None:  # log D94
+    found, _ = policy(Switch(), Ledger())
+    who = Visitor(b"s" * 32, "203.0.113.7")
+    assert (found.count_create(who), found.count_turn(who)) == (PAUSED, PAUSED)
+    assert web_demo.FAIL_CLOSED.count_create(who) is PAUSED
+    assert web_demo.FAIL_CLOSED.count_turn(who) is PAUSED
+
+
+class Visitors:
+    def __init__(self, made: Result[SessionCustomer]) -> None:
+        self.made, self.asked = made, list[tuple[str, str]]()
+
+    def create_visitor(self, company_slug: str, template_code: str) -> Result[SessionCustomer]:
+        self.asked.append((company_slug, template_code))
+        return self.made
+
+
+def test_a_visitor_that_cannot_be_created_builds_nothing() -> None:  # S14.5
+    visitors = Visitors(Failure(ErrorCode.RULES_UNAVAILABLE))
+
+    def never(*_: object, **__: object) -> object:
+        raise AssertionError("composed without a visitor")
+
+    build = web_demo.visitor_backends(
+        visitors,
+        "el-hornero",
+        "C-001",
+        never,  # type: ignore[arg-type]
+    )
+    with pytest.raises(BackendUnavailableError) as raised:
+        build()
+    assert raised.value.code is ErrorCode.RULES_UNAVAILABLE
+    assert visitors.asked == [("el-hornero", "C-001")]
