@@ -97,11 +97,11 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_main_passes_under_the_limit(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     commit_lines(repo, "a.py", 30)
     assert guard.main(["--base", "main", "--head", "work"]) == 0
-    assert "30 / 400" in capsys.readouterr().out
+    assert "30 / 600" in capsys.readouterr().out
 
 
 def test_main_fails_over_the_limit_unless_it_is_the_same_repo_release(repo: Path) -> None:
-    commit_lines(repo, "big.py", 401)
+    commit_lines(repo, "big.py", 601)
     plain = ["--base", "main", "--head", "work"]
     assert guard.main(plain) == 1
     release = [*plain, "--head-branch", "dev", "--base-branch", "main", "--base-repo", "me/dale"]

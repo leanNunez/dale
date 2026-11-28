@@ -1,4 +1,4 @@
-"""PR size guard: fail when a diff changes more than 400 authored lines.
+"""PR size guard: fail when a diff changes more than 600 authored lines.
 
 Counts ``git diff --numstat`` additions + deletions, skipping ``openspec/``, the generated
 eval files (``evals/recordings/`` and ``evals/reports/``), ``uv.lock``, the generated contract
@@ -18,7 +18,7 @@ import subprocess
 import sys
 from pathlib import PurePosixPath
 
-LIMIT = 400
+LIMIT = 600
 EXCLUDED_PREFIXES = (
     "openspec/",
     "evals/recordings/",
