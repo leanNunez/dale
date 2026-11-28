@@ -90,7 +90,7 @@ In demo mode the host MUST read the control state before each turn, each convers
 
 ## O6. Operator CLI
 
-An operator CLI run on the server MUST provide `pause`, `resume` and `status`, plus `export` (O10) and `purge` (O9). `pause` and `resume` MUST be idempotent and MUST exit non-zero when the control state cannot be written. `status` MUST report the control state and reason, today's and this month's spend against the cap, live conversations, turns today, failures in the last 24 hours and the last reset result, and MUST NOT print customer text, IPs, session IDs or keys.
+An operator CLI run on the server MUST provide `pause`, `resume` and `status`, plus `export` (O10, deferred 2026-11-28, log D109) and `purge` (O9). `pause` and `resume` MUST be idempotent and MUST exit non-zero when the control state cannot be written. `status` MUST report the control state and reason, today's and this month's spend against the cap, live conversations, turns today, failures in the last 24 hours and the last reset result, and MUST NOT print customer text, IPs, session IDs or keys.
 
 - **S6.1 Status** Given a running host, when `status` runs, then it prints the listed fields and no customer text.
 - **S6.2 Write fails (negative)** Given the control state cannot be written, when `pause` runs, then it exits non-zero and reports the failure.
@@ -112,16 +112,18 @@ In demo mode the host MUST serve a static `/privacidad` page from the same origi
 
 ## O9. Transcripts and retention
 
-In demo mode the host MUST save, per conversation: customer text, shown events, tool traces, verdicts, failure codes, per-request usage and cost, the accepted notice version, the session's keyed hash and times. Transcripts MUST NOT contain an IP, user agent, raw session ID, cookie, request headers or key. Transcripts MUST survive the nightly reseed and MUST be purged once older than the retention period, at least nightly. The page MUST show the current conversation's reference, and the privacy page MUST ask a visitor to include it in a deletion request. The operator MUST be able to delete one conversation's transcripts by that reference with `purge`. A transcript write failure MUST be logged and counted in `status` and MUST NOT change the turn's outcome. Log lines MUST NOT contain customer text, IPs, user agents or raw session IDs. Raw transcripts and exports MUST NOT be committed; the tracked-files CI gate MUST fail when an export file is tracked.
+In demo mode the host MUST save, per conversation: customer text, shown events, tool traces, verdicts, failure codes, per-request usage and cost, the accepted notice version, the session's keyed hash and times. Transcripts MUST NOT contain an IP, user agent, raw session ID, cookie, request headers or key. Transcripts MUST survive the nightly reseed and MUST be purged once older than the retention period, at least nightly. The page MUST show the current conversation's reference, and the privacy page MUST ask a visitor to include it in a deletion request. The operator MUST be able to delete one conversation's transcripts by that reference with `purge`. A transcript write failure MUST be logged and counted in `status` and MUST NOT change the turn's outcome. Log lines MUST NOT contain customer text, IPs, user agents or raw session IDs. Raw transcripts and exports MUST NOT be committed; the tracked-files CI gate MUST fail when an export file is tracked (deferred 2026-11-28, log D109): no export file is written while O10 is deferred.
 
 - **S9.1 Saved** Given a conversation with a turn and a press, then its transcript holds the customer text, shown events, trace, verdict, usage and notice version.
 - **S9.2 No identifiers (negative)** Given any transcript row, then it contains no IP, user agent, raw session ID or header.
 - **S9.3 Retention** Given transcripts aged 31 and 29 days, when the nightly purge runs, then only the 31-day transcript is deleted.
 - **S9.4 Deletion request** Given a conversation ID, when `purge` runs for it, then none of its transcript rows remain.
 - **S9.6 Reference shown** Given a live conversation, then the page shows its reference, and `purge` with that reference deletes that conversation's transcript rows only.
-- **S9.5 Export not committable (negative)** Given an export file added to the index, then the tracked-files gate fails.
+- **S9.5 Export not committable (negative)** (deferred 2026-11-28, log D109) Given an export file added to the index, then the tracked-files gate fails.
 
 ## O10. Failure export
+
+Note (deferred 2026-11-28, log D109): the whole requirement and its scenarios S10.1 and S10.2 are deferred past v0.3; cases are written by hand from `status` and the transcripts meanwhile.
 
 `export --since <date> --only-failures` MUST write JSONL with one line per conversation within retention that had a non-verified verdict, a catalog or transport failure code, a refusal, the turn limit, the turn deadline or a handoff. It MUST include no data O9 forbids. Cases are written from it by hand; no automatic conversion exists.
 
