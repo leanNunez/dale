@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type Ref } from "react";
 
 import { es } from "../i18n/es";
 
@@ -10,10 +10,12 @@ interface Props {
   disabled: boolean;
   /** Resolves true once the host took the message; false when it did not, and the text stays. */
   onSend: (text: string) => Promise<boolean>;
+  /** The message field, for the page to move focus to when a step that held it ends. */
+  ref?: Ref<HTMLTextAreaElement>;
 }
 
 /** Sends the customer's words to the model. Whatever is typed here can never confirm an order. */
-export function Composer({ disabled, onSend }: Props) {
+export function Composer({ disabled, onSend, ref }: Props) {
   const [text, setText] = useState("");
   const labelId = useId();
   const hintId = useId();
@@ -48,6 +50,7 @@ export function Composer({ disabled, onSend }: Props) {
       </label>
       <div className="flex items-end gap-2">
         <textarea
+          ref={ref}
           id={`${labelId}-field`}
           value={text}
           rows={2}

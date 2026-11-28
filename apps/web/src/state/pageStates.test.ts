@@ -1,13 +1,87 @@
 import { describe, expect, it } from "vitest";
 
 import { DEMO, NEWER_DEMO } from "../test/factories";
-import { noticeChanged, needsAcceptance } from "./pageStates";
-import { initialState, type ConversationState } from "./reducer";
+import { demoViews, needsAcceptance, noticeChanged } from "./pageStates";
+import { BLOCKED_CODES, initialState, type ConversationState } from "./reducer";
 
 const demo = (patch: Partial<ConversationState> = {}): ConversationState => ({
   ...initialState,
   demo: { notice: DEMO, noticeAccepted: true },
   ...patch,
+});
+
+describe("which state views the page shows (W19, D125)", () => {
+  it("shows none in local mode, whatever the state holds (S17.6)", () => {
+    const local = {
+      ...initialState,
+      blocked: "demo_paused" as const,
+      turnsBlocked: true,
+    };
+    expect(demoViews(local)).toEqual([]);
+    expect(demoViews({ ...initialState, blocked: "turn_deadline_exceeded" })).toEqual([]);
+  });
+
+  it("shows none while nothing blocks", () => {
+    expect(demoViews(demo())).toEqual([]);
+  });
+
+  it.each(BLOCKED_CODES.filter((code) => code !== "rate_limited"))(
+    "shows the view of %s while it is the last answer",
+    (code) => {
+      expect(demoViews(demo({ blocked: code }))).toEqual([code]);
+    },
+  );
+
+  it("shows rate_limited on its own for an answer that is no turn and no press", () => {
+    expect(demoViews(demo({ blocked: "rate_limited" }))).toEqual(["rate_limited"]);
+    expect(demoViews(demo({ blocked: "rate_limited", blockedBy: "create" }))).toEqual([
+      "rate_limited",
+    ]);
+  });
+
+  it("shows the spent press cap instead of the generic rate_limited, and after the next request", () => {
+    expect(
+      demoViews(demo({ blocked: "rate_limited", blockedBy: "press", pressesBlocked: true })),
+    ).toEqual(["presses_blocked"]);
+    expect(demoViews(demo({ pressesBlocked: true }))).toEqual(["presses_blocked"]);
+  });
+
+  it("shows the spent turn cap from the sticky flag, not from `blocked`", () => {
+    expect(demoViews(demo({ turnsBlocked: true }))).toEqual(["turns_blocked"]);
+    expect(
+      demoViews(demo({ blocked: "rate_limited", blockedBy: "message", turnsBlocked: true })),
+    ).toEqual(["turns_blocked"]);
+  });
+
+  it("shows the daily limit beside a spent cap when a create or a cancel was the request refused", () => {
+    const limited = { blocked: "rate_limited" as const };
+    expect(
+      demoViews(demo({ ...limited, blockedBy: "create", turnsBlocked: true, pressesBlocked: true })),
+    ).toEqual(["turns_blocked", "presses_blocked", "rate_limited"]);
+    expect(demoViews(demo({ ...limited, blockedBy: "cancel", pressesBlocked: true }))).toEqual([
+      "presses_blocked",
+      "rate_limited",
+    ]);
+  });
+
+  it("leaves out the acceptance refusal for a notice the page cannot show", () => {
+    const refused = { blocked: "notice_not_accepted" as const };
+    expect(demoViews(demo(refused))).toEqual(["notice_not_accepted"]);
+    expect(demoViews(demo({ ...refused, demo: { notice: NEWER_DEMO, noticeAccepted: false } }))).toEqual(
+      [],
+    );
+  });
+
+  it("keeps a cap next to the answer that arrived after it, and both caps together", () => {
+    expect(demoViews(demo({ blocked: "demo_paused", turnsBlocked: true }))).toEqual([
+      "demo_paused",
+      "turns_blocked",
+    ]);
+    expect(demoViews(demo({ pressesBlocked: true, turnsBlocked: true }))).toEqual([
+      "turns_blocked",
+      "presses_blocked",
+    ]);
+  });
 });
 
 describe("the accept step (O7)", () => {
