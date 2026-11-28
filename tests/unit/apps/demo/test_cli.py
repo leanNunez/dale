@@ -61,7 +61,7 @@ def test_status_with_no_database_prints_every_field_as_unknown_and_exits_1(
         "control: unknown, so the host treats it as paused",
         "daily cap (this command's settings): 0.500000 USD",
     ]
-    assert len(lines) == 11 and all(line.endswith(": unknown") for line in lines[2:])
+    assert len(lines) == 12 and all(line.endswith(": unknown") for line in lines[2:])
     assert err == "" and "hunter2" not in out and "127.0.0.1" not in out
 
 

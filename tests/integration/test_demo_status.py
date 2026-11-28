@@ -104,6 +104,7 @@ last reset: ok at 2026-11-27T07:00:00+00:00
 heartbeat: 30 s ago
 host: live 2, in flight 1, transcript failures 3, reset failures 0
 conversations today: 1
+turns today: 5
 errors in the last 24 h: 1
 counters today: ip_turns 5, session_conversations 2
 """,
@@ -115,6 +116,7 @@ def test_a_stale_or_missing_heartbeat_reads_host_not_reporting(
 ) -> None:
     code, said = status(capsys)
     assert code == 0 and "heartbeat: none (host not reporting)\nhost: not reported\n" in said
+    assert "turns today: 0\n" in said  # no counter row yet
     assert "control: paused (initial) since 2026-11-26T12:00:00+00:00\n" in said
     with owner.begin() as conn:
         beat: dict[str, object] = {
@@ -152,4 +154,4 @@ def test_a_field_it_cannot_read_is_unknown_and_exits_1(
     code, said = status(capsys, DALE_DEMO_DAILY_CAP_USD="lots")
     assert code == 1 and f"{CAP}: unknown\nspend today: 0.120000 USD\n" in said
     code, said = status(capsys, role="dale_verifier")  # no USAGE on demo: nothing is readable
-    assert code == 1 and said.count(": unknown") == 10 and f"{CAP}: 0.500000 USD" in said
+    assert code == 1 and said.count(": unknown") == 11 and f"{CAP}: 0.500000 USD" in said
