@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy import Engine
 
 from dale.apps.demo import tables as t
-from dale.apps.demo.cli import URL_VARIABLE, main
+from dale.apps.demo.cli import ALERT, URL_VARIABLE, main
 from dale.shared.clock import FrozenClock
 from tests.conftest import role_url
 from tests.integration.conftest import seed
@@ -115,7 +115,7 @@ def test_a_stale_or_missing_heartbeat_reads_host_not_reporting(
     owner: Engine, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code, said = status(capsys)
-    assert code == 0 and "heartbeat: none (host not reporting)\nhost: not reported\n" in said
+    assert code == ALERT and "heartbeat: none (host not reporting)\nhost: not reported\n" in said
     assert "turns today: 0\n" in said  # no counter row yet
     assert "control: paused (initial) since 2026-11-26T12:00:00+00:00\n" in said
     with owner.begin() as conn:
@@ -155,3 +155,23 @@ def test_a_field_it_cannot_read_is_unknown_and_exits_1(
     assert code == 1 and f"{CAP}: unknown\nspend today: 0.120000 USD\n" in said
     code, said = status(capsys, role="dale_verifier")  # no USAGE on demo: nothing is readable
     assert code == 1 and said.count(": unknown") == 11 and f"{CAP}: 0.500000 USD" in said
+
+
+def test_status_exits_4_when_the_demo_is_paused_or_the_host_is_not_reporting(
+    owner: Engine, capsys: pytest.CaptureFixture[str]
+) -> None:  # O6 S6.4 (log D111)
+    fill(owner)  # running, a heartbeat 30 s ago
+    codes = [status(capsys)[0]]
+    for at in (ago(seconds=120), ago(seconds=121), ago(seconds=-5), ago(seconds=-60)):
+        with owner.begin() as conn:
+            conn.execute(sa.update(t.host_status).values(updated_at=at))
+        codes.append(status(capsys)[0])
+    assert codes == [0, 0, ALERT, 0, ALERT]  # older than 2 minutes, or in the future
+    with owner.begin() as conn:
+        conn.execute(sa.update(t.host_status).values(updated_at=ago(seconds=30)))
+        conn.execute(sa.update(t.control).values(paused=True, reason="operator"))
+    code, said = status(capsys)
+    assert code == ALERT and said.startswith("control: paused (operator) since ")
+    with owner.begin() as conn:
+        conn.execute(sa.delete(t.control))  # unreadable: 1 takes precedence over 4
+    assert status(capsys)[0] == 1

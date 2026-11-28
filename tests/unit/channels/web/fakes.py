@@ -194,9 +194,10 @@ class Policy:
 def demo(
     live: int = 10,
     clock: Clock | None = None,
-    factory: Factory | None = None,
+    factory: Callable[[], FakeBackend] | None = None,
     policy: Policy | None = None,
     hooks: Hooks = NO_HOOKS,
+    presses: int = 20,
 ) -> DemoRegistry:
     return DemoRegistry(
         factory or Factory(),
@@ -204,8 +205,10 @@ def demo(
         clock=clock or Clock(),
         live=live,
         idle_ttl=1800.0,
+        lifetime=7200.0,
         concurrent_turns=4,
         conversation_turns=20,
+        conversation_presses=presses,
         hooks=hooks,
     )
 

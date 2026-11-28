@@ -9,14 +9,18 @@
 - **Transcripts** (O9, DD40; log D102, D103). `Transcripts`, the channel's `TranscriptSink`,
   writes each event as sent, one `usage` row per model call priced by `cost_micros` and the
   reply's `error` code; `failures` is for the heartbeat (slice 12a). `cost_of` prices a request's
-  calls the same way for its log line (log D105).
+  calls the same way for its log line (log D105). A conversation's rows stop at `events` (O9
+  S9.7; log D121, D123): the write that would pass it, and every later one, is refused, logged
+  as a warning and counted in `full` (also for the heartbeat, slice 12a), not in `failures`.
 """
 
 import dataclasses
+import logging
 import threading
 import time
 from collections.abc import Callable, Sequence
 from functools import partial
+from typing import Final
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -47,17 +51,38 @@ from dale.erp_sim.public import SessionCustomer, VisitorCustomers
 from dale.shared.clock import Clock
 from dale.shared.errors import Failure
 
+KEPT: Final = 10_000  # counts kept (D121): a live one's drops after KEPT creates in its 2 h life
+log = logging.getLogger(__name__)
+
 
 class Transcripts:
-    """The `TranscriptSink` of demo mode. A raise reaches the route, which counts it here."""
+    """The `TranscriptSink` of demo mode. A raise reaches the route, which counts it here.
 
-    def __init__(self, store: SqlTranscripts, settings: ModelSettings = MODEL_SETTINGS) -> None:
+    The rows written per conversation are counted in memory, under the lock, from its `opened`
+    on; the store is called with the lock free. Memory is bounded by `kept`: the counts of the
+    newest `kept` conversations opened are kept and the oldest is dropped first. A write for a
+    conversation with no count (dropped, or never opened by this host) is refused, never counted
+    again from zero, so no conversation writes more than `events` rows (log D121)."""
+
+    def __init__(
+        self,
+        store: SqlTranscripts,
+        settings: ModelSettings = MODEL_SETTINGS,
+        *,
+        events: int,
+        kept: int = KEPT,
+    ) -> None:
         self._store, self._model, self._prices = store, settings.model, PRICES[settings.model]
-        self._lock, self.failures = threading.Lock(), 0
+        self._lock, self.failures, self.full = threading.Lock(), 0, 0
+        self._cap, self._kept, self._written = events, kept, dict[UUID, int]()  # in opened order
 
     def opened(
         self, conversation_id: UUID, brain_id: UUID, session_hash: bytes, notice_version: int
     ) -> None:
+        with self._lock:
+            self._written[conversation_id] = 0  # first: rows after a failed head fail, not fill
+            while len(self._written) > self._kept:
+                del self._written[next(iter(self._written))]  # the oldest first
         self._store.open(conversation_id, session_hash, notice_version, brain_id)
 
     def replied(
@@ -68,6 +93,15 @@ class Transcripts:
         rows += [("usage", self._usage(used)) for used in usage]
         if envelope.error is not None:
             rows.append(("error", {"code": envelope.error.code.value}))
+        with self._lock:
+            written = self._written.get(ref)
+            room = written is not None and written + len(rows) <= self._cap
+            if written is not None:  # counted before the write; once full, later ones are refused
+                self._written[ref] = written + len(rows) if room else self._cap
+            self.full += not room  # a refusal, never a failed write
+        if not room:
+            log.warning("transcript full: %s", ref)  # the conversation id, never its text
+            return
         self._store.add(ref, rows)
 
     def failed(self) -> None:
@@ -77,6 +111,11 @@ class Transcripts:
     def _usage(self, used: Usage) -> dict[str, object]:
         cost = cost_micros(used, self._prices)
         return {"model": self._model, **dataclasses.asdict(used), "cost_micros": cost}
+
+
+def transcripts(engine: sa.Engine, demo: DemoSettings, clock: Clock) -> Transcripts:
+    """The demo's sink, on the app engine (log D103) and capped per conversation (log D121)."""
+    return Transcripts(SqlTranscripts(engine, clock), events=demo.transcript_events)
 
 
 def cost_of(usage: Sequence[Usage], settings: ModelSettings = MODEL_SETTINGS) -> int:
@@ -143,6 +182,8 @@ def registry(
         monotonic,
         live=demo.live_conversations,
         idle_ttl=demo.idle_ttl_minutes * 60.0,
+        lifetime=demo.conversation_lifetime_minutes * 60.0,
         concurrent_turns=demo.concurrent_turns,
         conversation_turns=demo.conversation_turns,
+        conversation_presses=demo.conversation_presses,
     )

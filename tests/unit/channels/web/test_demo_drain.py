@@ -93,8 +93,10 @@ def test_the_sweep_skips_a_conversation_with_work_in_flight() -> None:  # S17.5
         clock=clock,
         live=1,
         idle_ttl=1800.0,
+        lifetime=7200.0,
         concurrent_turns=4,
         conversation_turns=20,
+        conversation_presses=20,
     )
     talk = created(registry, A)
     with registry.using(talk.id, A) as outer:

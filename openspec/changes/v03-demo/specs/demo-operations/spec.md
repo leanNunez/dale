@@ -18,12 +18,15 @@ All values are settings (decisions D6, D8, D9, D10, D11); defaults:
 | Live conversations (global, `web-channel` W17) | 10 |
 | Conversations per session per day | 3 |
 | Customer turns per conversation | 20 |
+| Presses per conversation | 20 (added 2026-11-28, log D111) |
 | Turns per IP per day | 60 |
-| Conversations per IP per day | 10 |
+| Conversations per IP per day | 4 (amended 2026-11-28, log D111: was 10, the live cap, so one address could hold every live slot) |
 | Idle TTL (`web-channel` W17) | 30 min |
+| Conversation lifetime (`web-channel` W17) | 120 min (added 2026-11-28, log D123) |
 | Turn deadline (`verified-order` R9) | 90 s |
 | Daily spend cap | USD 0.50 |
 | Transcript retention | 30 days |
+| Transcript events per conversation | 500 (added 2026-11-28, log D111) |
 | Nightly reset | 04:00 America/Argentina/Buenos_Aires |
 | Reset drain bound | 240 s |
 
@@ -51,6 +54,7 @@ In demo mode the host MUST enforce, before any turn or model call:
 |---|---|
 | Conversations per session per day | `rate_limited` |
 | Customer turns per conversation | `rate_limited` |
+| Presses per conversation (added 2026-11-28, log D111) | `rate_limited` |
 | Turns per IP per day | `rate_limited` |
 | Conversations per IP per day | `rate_limited` |
 | Concurrent turns | `demo_busy` |
@@ -62,7 +66,9 @@ A rejected request MUST execute nothing, MUST NOT call the model and MUST NOT co
 - **S3.3 IP turns** Given 60 turns today from `203.0.113.7` across several sessions, when a 61st arrives from that IP, then it gets `rate_limited`.
 - **S3.4 Concurrent turns** Given 4 turns in flight, when a 5th turn is requested in another conversation, then it gets `demo_busy`.
 - **S3.5 Limit store fails (negative)** Given the counter store raises an error, when a turn is requested, then it is rejected and the model is not called.
-- **S3.7 IP conversations (negative)** Given 10 conversations created today from `203.0.113.7` across sessions that cleared their cookie, when an 11th is requested from that IP, then it gets `rate_limited` and no visitor customer is created.
+- **S3.7 IP conversations (negative)** Given 4 conversations created today from `203.0.113.7` across sessions that cleared their cookie, when a 5th is requested from that IP, then it gets `rate_limited` and no visitor customer is created (amended 2026-11-28, log D111: was 10 and an 11th).
+- **S3.8 Conversation presses (negative)** (added 2026-11-28, log D111) Given a conversation with 20 presses, a replayed press included, when a 21st press arrives, then it gets `rate_limited`, no verifier is spawned, nothing is confirmed and no transcript row is written.
+- **S3.9 Press of an id that is not pending (negative)** (added 2026-11-28, log D111) Given demo mode, when a press names an id that is not the pending proposal, then it gets `proposal_not_found` or `proposal_not_pending` with its notice and no verifier is spawned (`web-channel` W13).
 - **S3.6 No clear IP (negative)** Given any number of requests, then no database row, log line or transcript contains a client IP in clear.
 
 ## O4. Spend cap and ledger
@@ -90,11 +96,12 @@ In demo mode the host MUST read the control state before each turn, each convers
 
 ## O6. Operator CLI
 
-An operator CLI run on the server MUST provide `pause`, `resume` and `status`, plus `export` (O10, deferred 2026-11-28, log D109) and `purge` (O9). `pause` and `resume` MUST be idempotent and MUST exit non-zero when the control state cannot be written. `status` MUST report the control state and reason, today's and this month's spend against the cap, live conversations, turns today, failures in the last 24 hours and the last reset result, and MUST NOT print customer text, IPs, session IDs or keys.
+An operator CLI run on the server MUST provide `pause`, `resume` and `status`, plus `export` (O10, deferred 2026-11-28, log D109) and `purge` (O9). `pause` and `resume` MUST be idempotent and MUST exit non-zero when the control state cannot be written. `status` MUST report the control state and reason, today's and this month's spend against the cap, live conversations, turns today, failures in the last 24 hours and the last reset result, and MUST NOT print customer text, IPs, session IDs or keys. `status` MUST exit 4 when the demo is paused or the host is not reporting, so an alert can watch the exit code alone (added 2026-11-28, log D111).
 
 - **S6.1 Status** Given a running host, when `status` runs, then it prints the listed fields and no customer text.
 - **S6.2 Write fails (negative)** Given the control state cannot be written, when `pause` runs, then it exits non-zero and reports the failure.
 - **S6.3 Idempotent** Given a paused demo, when `pause` runs again, then the state stays paused and the command succeeds.
+- **S6.4 Alerting exit** (added 2026-11-28, log D111) Given a control state that reads paused, with any reason, or a heartbeat that is missing, older than 2 minutes or more than 5 s in the future, when `status` runs, then it prints the same lines and exits 4; a field it cannot read still exits 1, which takes precedence, and a running demo with a fresh heartbeat exits 0.
 
 ## O7. Notice and accept-to-start
 
@@ -112,13 +119,15 @@ In demo mode the host MUST serve a static `/privacidad` page from the same origi
 
 ## O9. Transcripts and retention
 
-In demo mode the host MUST save, per conversation: customer text, shown events, tool traces, verdicts, failure codes, per-request usage and cost, the accepted notice version, the session's keyed hash and times. Transcripts MUST NOT contain an IP, user agent, raw session ID, cookie, request headers or key. Transcripts MUST survive the nightly reseed and MUST be purged once older than the retention period, at least nightly. The page MUST show the current conversation's reference, and the privacy page MUST ask a visitor to include it in a deletion request. The operator MUST be able to delete one conversation's transcripts by that reference with `purge`. A transcript write failure MUST be logged and counted in `status` and MUST NOT change the turn's outcome. Log lines MUST NOT contain customer text, IPs, user agents or raw session IDs. Raw transcripts and exports MUST NOT be committed; the tracked-files CI gate MUST fail when an export file is tracked (deferred 2026-11-28, log D109): no export file is written while O10 is deferred.
+In demo mode the host MUST save, per conversation: customer text, shown events, tool traces, verdicts, failure codes, per-request usage and cost, the accepted notice version, the session's keyed hash and times. Transcripts MUST NOT contain an IP, user agent, raw session ID, cookie, request headers or key. Transcripts MUST survive the nightly reseed and MUST be purged once older than the retention period, at least nightly. The page MUST show the current conversation's reference, and the privacy page MUST ask a visitor to include it in a deletion request. The operator MUST be able to delete one conversation's transcripts by that reference with `purge`. A transcript write failure MUST be logged and counted in `status` and MUST NOT change the turn's outcome. A conversation's transcript MUST NOT grow past the event cap (setting): a write past it MUST be refused and counted apart from failed writes (amended 2026-11-28, log D123: was counted as a failed write), and a request the limits refuse MUST write no row (added 2026-11-28, log D111). Log lines MUST NOT contain customer text, IPs, user agents or raw session IDs. Raw transcripts and exports MUST NOT be committed; the tracked-files CI gate MUST fail when an export file is tracked (deferred 2026-11-28, log D109): no export file is written while O10 is deferred.
 
 - **S9.1 Saved** Given a conversation with a turn and a press, then its transcript holds the customer text, shown events, trace, verdict, usage and notice version.
 - **S9.2 No identifiers (negative)** Given any transcript row, then it contains no IP, user agent, raw session ID or header.
 - **S9.3 Retention** Given transcripts aged 31 and 29 days, when the nightly purge runs, then only the 31-day transcript is deleted.
 - **S9.4 Deletion request** Given a conversation ID, when `purge` runs for it, then none of its transcript rows remain.
 - **S9.6 Reference shown** Given a live conversation, then the page shows its reference, and `purge` with that reference deletes that conversation's transcript rows only.
+- **S9.7 Event cap (negative)** (added 2026-11-28, log D111) Given a conversation whose transcript holds 500 events, when a later reply would write more, then no row is written for that conversation from then on, each refused write increments the full counter, not the failure counter, and logs a warning (amended 2026-11-28, log D123), the reply is unchanged, and other conversations still write.
+- **S9.8 Paused turn (negative)** (added 2026-11-28, log D111) Given a turn the turn checks refuse with `demo_paused`, then no transcript row is written for it.
 - **S9.5 Export not committable (negative)** (deferred 2026-11-28, log D109) Given an export file added to the index, then the tracked-files gate fails.
 
 ## O10. Failure export

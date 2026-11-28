@@ -54,7 +54,6 @@ from dale.apps.compose import (
 )
 from dale.apps.demo import settings as demo_settings
 from dale.apps.demo.settings import DemoSettings
-from dale.apps.demo.transcripts import SqlTranscripts
 from dale.apps.env import names, whole_number
 from dale.apps.verifier_runner import StoredOrder, VerifierVerdict, run_verifier
 from dale.brain.application.model_port import ModelPort
@@ -327,7 +326,7 @@ def served_app(
     if isinstance(who, tuple):
         raise StartupError(*who)
     found = web_demo.registry(engine, demo, who, ComposedBackend, verifier, seconds, clock)
-    sink = web_demo.Transcripts(SqlTranscripts(engine, clock))  # on the app engine (log D103)
+    sink = web_demo.transcripts(engine, demo, clock)
     app = create_app(config.allow, ready, config.page, found, NOTICE, demo.session_secret, sink)
     return RequestLog(app, web_demo.cost_of)  # one JSON line per `/v1` request (log D105)
 

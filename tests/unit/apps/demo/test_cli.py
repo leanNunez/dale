@@ -4,11 +4,13 @@ its host. The commands against a real database are in `tests/integration/test_de
 
 import subprocess
 import sys
+from unittest.mock import Mock
 
 import pytest
 import sqlalchemy as sa
 
-from dale.apps.demo.cli import URL_VARIABLE, main
+from dale.apps.demo import cli
+from dale.apps.demo.cli import ALERT, KEPT, URL_VARIABLE, main
 
 SECRET_URL = "postgresql+psycopg://dale_app:hunter2@127.0.0.1:9/dale"  # nothing listens on 9
 
@@ -73,3 +75,38 @@ def test_the_module_runs_with_no_web_stack() -> None:
     probe += f"print([m for m in sys.modules if m.startswith({web})])"
     loaded = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
     assert (loaded.returncode, loaded.stdout) == (0, "[]\n")
+
+
+RUNNING, FRESH = "running since 2026-11-27T08:00:00+00:00", "30 s ago"
+PAUSED = "paused (operator) since 2026-11-27T08:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    ("control", "heartbeat", "spend", "exit_code"),
+    [
+        (RUNNING, FRESH, "0.1 USD", 0),
+        (PAUSED, FRESH, "0.1 USD", ALERT),  # any reason
+        ("paused (initial) since 2026-11-26T12:00:00+00:00", FRESH, "0.1 USD", ALERT),
+        (RUNNING, "121 s ago (host not reporting)", "0.1 USD", ALERT),
+        (RUNNING, "none (host not reporting)", "0.1 USD", ALERT),
+        (RUNNING, "60 s in the future (clock skew: host not reporting)", "0.1 USD", ALERT),
+        (PAUSED, "none (host not reporting)", None, 1),  # an unread field takes precedence
+        (None, FRESH, "0.1 USD", 1),
+    ],
+)
+def test_status_exits_4_when_paused_or_not_reporting(
+    control: str | None,
+    heartbeat: str,
+    spend: str | None,
+    exit_code: int,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # O6 S6.4 (log D111): an alert reads the exit code alone
+    fields = [("control", control), ("spend today", spend), ("heartbeat", heartbeat)]
+    monkeypatch.setattr(cli, "report", lambda engine, clock, cap: fields)
+    assert (ALERT, len({0, 1, 2, KEPT, ALERT})) == (4, 5)
+    assert main(["status"], {URL_VARIABLE: SECRET_URL}, engine_for=lambda url: Mock()) == exit_code
+    unread = "unknown, so the host treats it as paused"
+    lines = [f"{n}: {unread if n == 'control' else 'unknown'}" if v is None else f"{n}: {v}"
+             for n, v in fields]  # fmt: skip
+    assert capsys.readouterr().out.splitlines() == lines  # the lines do not change

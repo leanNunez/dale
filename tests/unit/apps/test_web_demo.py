@@ -261,8 +261,35 @@ def test_a_reply_saves_the_text_then_its_events_usage_and_error_in_one_write() -
     store, ref, used = Mock(), UUID(int=5), (Usage(1, 1, 0, 0),)
     backend = FakeBackend([TurnResult((HELLO,), ErrorCode.MODEL_UNAVAILABLE, used)])
     reply = WebConversation(ref, backend).turn(CustomerText("hola"))
-    saved = web_demo.Transcripts(store)
+    saved = web_demo.Transcripts(store, events=500)
+    saved.opened(ref, UUID(int=6), b"h" * 32, NOTICE.version)
     saved.replied(ref, "hola", reply.envelope, used)
     saved.replied(ref, None, reply.envelope, ())  # a press has no text
     kinds = [[kind for kind, _ in call.args[1]] for call in store.add.call_args_list]
     assert kinds == [["customer_text", "event", "usage", "error"], ["event", "error"]]
+
+
+def test_writes_stop_at_the_event_cap(caplog: pytest.LogCaptureFixture) -> None:
+    """O9 S9.7 (log D111, D121): a write past the cap is refused, and so is every later one; the
+    counts are kept for the newest `kept` conversations opened, so memory stays bounded, and a
+    conversation whose count was dropped is refused rather than counted again from zero."""
+    store = Mock()
+    reply = WebConversation(UUID(int=5), FakeBackend([TurnResult((HELLO,), None, ())])).turn(
+        CustomerText("hola")
+    )
+    saved = web_demo.Transcripts(store, events=5, kept=2)
+    oldest, full, newest = UUID(int=1), UUID(int=2), UUID(int=3)
+    for ref in (oldest, full):
+        saved.opened(ref, UUID(int=9), b"h" * 32, NOTICE.version)
+    saved.replied(full, "hola", reply.envelope, ())  # 2 rows: the text and the event
+    saved.replied(full, "hola", reply.envelope, ())  # 4
+    for text in ("hola", None):  # 6 and then 5 would pass the cap: refused, and stays so
+        saved.replied(full, text, reply.envelope, ())
+    saved.replied(oldest, "hola", reply.envelope, ())  # another conversation still writes
+    saved.opened(newest, UUID(int=9), b"h" * 32, NOTICE.version)  # drops the oldest count
+    saved.replied(oldest, None, reply.envelope, ())  # 3 rows would fit: dropped, refused
+    saved.replied(UUID(int=4), None, reply.envelope, ())  # never opened here
+    saved.replied(newest, "hola", reply.envelope, ())
+    assert [call.args[0] for call in store.add.call_args_list] == [full, full, oldest, newest]
+    assert (saved.full, saved.failures) == (4, 0)  # a refusal is no failed write (log D123)
+    assert {(r.levelname, r.msg) for r in caplog.records} == {("WARNING", "transcript full: %s")}
