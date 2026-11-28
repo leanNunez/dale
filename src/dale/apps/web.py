@@ -16,9 +16,11 @@ every press and after a turn that showed a confirmation (W13). Each conversation
 composed backend and model (`backends`). `DALE_WEB_PAGE_DIR` names the built page (default: the
 source checkout's).
 
-`DALE_WEB_MODE` is `local` (default: v0.2 behavior, no demo setting is read, O1 S1.2) or `demo`
-(DD26). Demo mode checks every `DALE_DEMO_*` setting and the page directory, then exits 2: its
-wiring lands in `dale.apps.web_demo` (slice 9e).
+`DALE_WEB_MODE` is `local` (default: v0.2 behavior; no demo setting, control row, ledger or
+session is read, O1 S1.2) or `demo` (DD26). Demo mode checks every `DALE_DEMO_*` setting, the
+page directory and `web_demo.settings_error` before it builds anything, then the template
+customer instead of `DALE_WEB_CUSTOMER`, and serves `web_demo.registry` with the notice and the
+session secret; any failure exits 2 (1 when the database cannot be read).
 
 `web_verdict` maps the runner's verdict onto the channel's own `VerdictIssued`, which the web
 channel cannot build itself because it never imports `dale.apps` (import contract 11).
@@ -39,7 +41,7 @@ import sqlalchemy as sa
 import uvicorn
 from starlette.types import ASGIApp
 
-from dale.apps import verifier_runner
+from dale.apps import verifier_runner, web_demo
 from dale.apps.compose import (
     DEFAULT_TURN_SECONDS,
     ChannelBackend,
@@ -50,6 +52,7 @@ from dale.apps.compose import (
     turn_deadline,
 )
 from dale.apps.demo import settings as demo_settings
+from dale.apps.demo.settings import DemoSettings
 from dale.apps.verifier_runner import StoredOrder, VerifierVerdict, run_verifier
 from dale.brain.application.model_port import ModelPort
 from dale.brain.application.take_turn import TurnResult
@@ -63,6 +66,7 @@ from dale.channels.web.conversations import (
     InMemoryRegistry,
     WebBackend,
 )
+from dale.channels.web.demo import NOTICE
 from dale.channels.web.guard import AllowList
 from dale.erp_sim.infrastructure.facade import SqlErpFacade
 from dale.erp_sim.public import ErpFacade
@@ -128,16 +132,15 @@ def _names(env: Mapping[str, str], variable: str) -> list[str]:
     return [name for name in env.get(variable, "").split(",") if name.strip()]
 
 
-def demo_error(env: Mapping[str, str], config: WebSettings) -> str:
-    """Why demo mode does not start: a demo setting, the page directory, or, once both are
-    valid, its wiring, which is not there yet (slice 9e). Nothing is built before this."""
+def demo_config(env: Mapping[str, str], config: WebSettings) -> DemoSettings | str:
+    """The demo settings, or why demo mode does not start; nothing is built before this."""
     try:
-        demo_settings.parse(env, turn_seconds=config.turn_seconds, press_wait=PRESS_WAIT)
+        demo = demo_settings.parse(env, turn_seconds=config.turn_seconds, press_wait=PRESS_WAIT)
     except demo_settings.DemoSettingsError as error:
         return str(error)
     if not config.page.is_dir():
         return f"{PAGE_VARIABLE} must name a directory"
-    return "demo wiring not available"
+    return web_demo.settings_error(config.company, demo) or demo
 
 
 def startup_error(erp: ErpFacade, config: WebSettings) -> tuple[int, str] | None:
@@ -277,27 +280,43 @@ def main(argv: Sequence[str] | None = None, erp: Callable[[sa.Engine], ErpFacade
     except SettingsError as error:
         print(error, file=sys.stderr)
         return 2
-    if config.mode == "demo":
-        print(demo_error(os.environ, config), file=sys.stderr)
+    demo = demo_config(os.environ, config) if config.mode == "demo" else None
+    if isinstance(demo, str):
+        print(demo, file=sys.stderr)
         return 2
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     engine = app_engine(config.database_url)
     try:
-        if failed := startup_error(erp(engine), config):
-            print(failed[1], file=sys.stderr)
-            return failed[0]
-        verifier = partial(run_verifier, database_url=config.verifier_url)
-        clock, seconds = SystemClock(), config.turn_seconds
-        build = backends(
-            engine, config.company, config.customer, AnthropicModel, clock, verifier, seconds
-        )
-        app = create_app(config.allow, database_ready(engine), config.page, InMemoryRegistry(build))
+        app = served_app(engine, erp(engine), config, demo)
+        if isinstance(app, tuple):
+            print(app[1], file=sys.stderr)
+            return app[0]
         uvicorn.Server(server_config(app, config.port)).run()
     finally:
         engine.dispose()
     return 0
+
+
+def served_app(
+    engine: sa.Engine, erp: ErpFacade, config: WebSettings, demo: DemoSettings | None
+) -> ASGIApp | tuple[int, str]:
+    """The guarded app of either mode, or the exit code and message of a failed start check."""
+    verifier = partial(run_verifier, database_url=config.verifier_url)
+    clock, seconds, ready = SystemClock(), config.turn_seconds, database_ready(engine)
+    if demo is None:
+        if failed := startup_error(erp, config):
+            return failed
+        build = backends(
+            engine, config.company, config.customer, AnthropicModel, clock, verifier, seconds
+        )
+        return create_app(config.allow, ready, config.page, InMemoryRegistry(build), None, None)
+    who = web_demo.template(erp, config.company, demo.template_customer)
+    if isinstance(who, tuple):
+        return who
+    found = web_demo.registry(engine, demo, who, ComposedBackend, verifier, seconds, clock)
+    return create_app(config.allow, ready, config.page, found, NOTICE, demo.session_secret)
 
 
 if __name__ == "__main__":

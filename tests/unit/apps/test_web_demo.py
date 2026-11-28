@@ -1,13 +1,15 @@
-"""The demo wiring's own pieces (O4, O5, S14.5; log D89, D93, D94): the gate reads the kill
+"""The demo wiring's own pieces (O4, O5, S4.8, S14.5; log D89, D93, D94): the gate reads the kill
 switch before the ledger on every attempt, the step-6 policy caches its answer for about 1 s on
-a monotonic clock and fails closed, the step-8 counters answer `demo_paused` until slice 10, and
-a visitor that cannot be created builds nothing."""
+a monotonic clock and fails closed, the step-8 counters answer `demo_paused` until slice 10, the
+startup checks name what is wrong, and a visitor that cannot be created builds nothing."""
 
 import threading
+from dataclasses import replace
 
 import pytest
 
 from dale.apps import web_demo
+from dale.apps.demo import settings as demo_settings
 from dale.brain.application.model_port import (
     MODEL_SETTINGS,
     AttemptTicket,
@@ -15,15 +17,17 @@ from dale.brain.application.model_port import (
     ModelSettings,
     Usage,
 )
-from dale.channels.web.conversations import BackendUnavailableError
-from dale.channels.web.demo import Visitor
+from dale.channels.web.conversations import PRESS_WAIT, BackendUnavailableError
+from dale.channels.web.demo import NOTICE, Visitor
 from dale.channels.web.errors import WebErrorCode
 from dale.erp_sim.public import SessionCustomer
 from dale.shared.errors import ErrorCode, Failure, Result
+from tests.unit.apps.demo.test_settings import REQUIRED
 from tests.unit.channels.web.test_demo_registry import Clock
 
 PAUSED = WebErrorCode.DEMO_PAUSED
 REQUEST = ModelRequest((), (), ({"role": "user", "content": "hola"},))
+DEMO = demo_settings.parse(REQUIRED, turn_seconds=90.0, press_wait=PRESS_WAIT)
 
 
 class Switch:
@@ -133,6 +137,35 @@ def test_the_counters_fail_closed_until_slice_10() -> None:  # log D94
     assert (found.count_create(who), found.count_turn(who)) == (PAUSED, PAUSED)
     assert web_demo.FAIL_CLOSED.count_create(who) is PAUSED
     assert web_demo.FAIL_CLOSED.count_turn(who) is PAUSED
+
+
+def test_the_startup_checks_pass_for_el_hornero() -> None:
+    assert web_demo.settings_error("el-hornero", DEMO) is None
+
+
+@pytest.mark.parametrize(
+    ("company", "demo", "settings", "error"),
+    [
+        ("otra", DEMO, MODEL_SETTINGS, "DALE_WEB_COMPANY must be el-hornero in demo mode"),
+        (
+            "el-hornero",
+            replace(DEMO, retention_days=NOTICE.retention_days + 1),
+            MODEL_SETTINGS,
+            f"DALE_DEMO_RETENTION_DAYS must be {NOTICE.retention_days}, the notice's retention",
+        ),
+        (
+            "el-hornero",
+            DEMO,
+            replace(MODEL_SETTINGS, model="claude-unpriced"),
+            "the configured model has no runtime price entry",
+        ),
+    ],
+    ids=["company", "retention", "price"],
+)
+def test_the_startup_checks_name_what_is_wrong(
+    company: str, demo: demo_settings.DemoSettings, settings: ModelSettings, error: str
+) -> None:  # S4.8, review of slice 3
+    assert web_demo.settings_error(company, demo, settings) == error
 
 
 class Visitors:
