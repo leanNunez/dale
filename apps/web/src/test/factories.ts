@@ -1,4 +1,5 @@
 // Test data builders. Ids are fixed so every failure reads the same; seq is explicit.
+import { NOTICE } from "../contract";
 import type {
   ContractInfo,
   DemoInfo,
@@ -164,8 +165,11 @@ export function futureEvent(seq: number): WebEvent {
   return { ...base(seq), type: "SomethingNew", data: { anything: true } } as unknown as WebEvent;
 }
 
-/** What `GET /v1/contract` says in demo mode: the notice version and the retention it states. */
-export const DEMO: DemoInfo = { notice_version: 1, retention_days: 30 };
+/** What `GET /v1/contract` says of a host from the same deploy as this page: its own notice. */
+export const DEMO: DemoInfo = { ...NOTICE };
+
+/** A host that moved to another notice after this page was loaded (a redeploy under an open tab). */
+export const NEWER_DEMO: DemoInfo = { ...NOTICE, notice_version: NOTICE.notice_version + 1 };
 
 /** The body of `GET /v1/contract`; `demo` is null in local mode (the v0.2 host). */
 export function contractInfo(demo: DemoInfo | null = null): ContractInfo {

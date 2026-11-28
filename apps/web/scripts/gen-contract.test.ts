@@ -42,5 +42,14 @@ it("emits one module per wire type and the components map", () => {
     "StartConversation.ts",
     "WebEvent.ts",
     "components.ts",
+    "notice.ts",
   ]);
+});
+
+it("emits the notice this page build shows, from contracts/v1/notice.json (DD42)", () => {
+  const source = fileURLToPath(new URL("../../../contracts/v1/notice.json", import.meta.url));
+  const { notice_version } = JSON.parse(readFileSync(source, "utf8")) as { notice_version: number };
+  expect(readFileSync(join(committed, "notice.ts"), "utf8")).toContain(
+    `"notice_version": ${notice_version}`,
+  );
 });

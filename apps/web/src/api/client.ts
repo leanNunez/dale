@@ -24,7 +24,11 @@ export class ClientError extends Error {
 export interface Api {
   /** `GET /v1/contract` (read-only): what the host is, and in demo mode its notice. */
   readContract(): Promise<ContractInfo>;
-  createConversation(): Promise<ResponseEnvelope>;
+  /**
+   * Opens a conversation. A demo host needs the notice version the customer accepted; without
+   * one the body is empty, which a local host ignores and a demo host refuses (S7.2).
+   */
+  createConversation(noticeVersion?: number): Promise<ResponseEnvelope>;
   sendMessage(conversationId: string, text: string): Promise<ResponseEnvelope>;
   press(conversationId: string, proposalId: string): Promise<ResponseEnvelope>;
   cancel(conversationId: string, proposalId: string): Promise<ResponseEnvelope>;
@@ -123,7 +127,8 @@ export function createApi(
       if (!isContractInfo(body)) throw new ClientError("malformed_response", status);
       return body;
     },
-    createConversation: () => post("/v1/conversations", {}),
+    createConversation: (noticeVersion) =>
+      post("/v1/conversations", noticeVersion === undefined ? {} : { notice_version: noticeVersion }),
     sendMessage: (id, text) => post(route(id, "messages"), { text }),
     press: (id, proposalId) => post(route(id, "confirm"), { proposal_id: proposalId }),
     cancel: (id, proposalId) => post(route(id, "cancel"), { proposal_id: proposalId }),

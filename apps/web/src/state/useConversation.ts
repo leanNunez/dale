@@ -3,7 +3,7 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 
 import { ClientError, createApi, type Api } from "../api/client";
-import type { ResponseEnvelope } from "../contract";
+import { NOTICE, type ResponseEnvelope } from "../contract";
 import {
   canPressDale,
   canSendTurn,
@@ -13,6 +13,7 @@ import {
   type Action,
   type ConversationState,
 } from "./reducer";
+import { needsAcceptance, noticeChanged } from "./pageStates";
 
 const defaultApi = createApi();
 
@@ -111,15 +112,29 @@ export function useConversation(api: Api = defaultApi) {
     }
   }
 
+  /**
+   * A create carries the notice version the customer accepted: the page's own, the wording it
+   * showed (DD42), never the host's. Before the acceptance (or in local mode) it carries nothing,
+   * and a demo host refuses it with its own code, which the page shows.
+   */
+  const create = () =>
+    latest.current.demo?.noticeAccepted
+      ? api.createConversation(NOTICE.notice_version)
+      : api.createConversation();
+
+  const accept = () => void apply({ type: "notice_accepted" });
+
   const start = () => {
+    if (noticeChanged(latest.current)) return; // no wording to accept: no create
     void exclusive({ type: "request_started", kind: "create" }, async () => {
-      return (await call(() => api.createConversation())) !== null;
+      return (await call(create)) !== null;
     });
   };
 
   /** Resolves true when the host took the message: the request ended with an envelope and no error. */
   const send = (text: string): Promise<boolean> => {
     const existing = latest.current.conversationId;
+    if (existing === null && noticeChanged(latest.current)) return Promise.resolve(false);
     const first: Action =
       existing === null
         ? { type: "request_started", kind: "create" }
@@ -127,7 +142,7 @@ export function useConversation(api: Api = defaultApi) {
     return exclusive(first, async () => {
       let id = existing;
       if (id === null) {
-        id = (await call(() => api.createConversation()))?.conversation_id ?? null;
+        id = (await call(create))?.conversation_id ?? null;
         if (id === null || !begin({ type: "request_started", kind: "message", text })) return false;
       }
       const target = id;
@@ -162,7 +177,12 @@ export function useConversation(api: Api = defaultApi) {
     canSend: canSendTurn(state),
     // Cancel is no press: it needs a proposal on the table, not an unspent press cap.
     canCancel: proposalReachable(state),
+    // The accept step is due: the page sends nothing to a demo host that would refuse it (O7).
+    needsAcceptance: needsAcceptance(state),
+    // The host's notice is not the page's: the page shows a reload request and creates nothing.
+    noticeChanged: noticeChanged(state),
     startedAt,
+    accept,
     start,
     send,
     press,
