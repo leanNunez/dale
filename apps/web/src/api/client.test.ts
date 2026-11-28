@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { CONVERSATION, PROPOSAL_A, envelope, failure } from "../test/factories";
+import { CONVERSATION, DEMO, PROPOSAL_A, contractInfo, envelope, failure } from "../test/factories";
+import { sampleNotice } from "../test/samples";
 import { ClientError, createApi } from "./client";
 
 type FetchCall = [input: string, init: RequestInit];
@@ -153,6 +154,79 @@ describe("failures that are not an envelope", () => {
       .createConversation()
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ClientError);
+    expect(error).toMatchObject({ kind: "network", status: null });
+  });
+});
+
+describe("reading the contract (DD42, W5)", () => {
+  it("reads GET /v1/contract from the same origin with no body, no timeout and no signal", async () => {
+    const fetchFn = respond(JSON.stringify(contractInfo()));
+    const reply = await createApi(asFetch(fetchFn)).readContract();
+
+    const [[url, init]] = calls(fetchFn) as [FetchCall];
+    expect(url).toBe("/v1/contract");
+    expect(init.method).toBe("GET");
+    expect(init.body).toBeUndefined();
+    expect(Object.keys(init).sort()).toEqual(["method"]);
+    expect(reply).toEqual(contractInfo());
+  });
+
+  it("reads demo: null in local mode and the notice and retention in demo mode", async () => {
+    const local = await createApi(asFetch(respond(JSON.stringify(contractInfo())))).readContract();
+    expect(local.demo).toBeNull();
+    const demo = await createApi(
+      asFetch(respond(JSON.stringify(contractInfo(DEMO)))),
+    ).readContract();
+    expect(demo.demo).toEqual({ notice_version: 1, retention_days: 30 });
+  });
+
+  it("takes the notice of the contract's own notice.json as a demo field (S5.3)", async () => {
+    const reply = await createApi(
+      asFetch(respond(JSON.stringify(contractInfo(sampleNotice() as typeof DEMO)))),
+    ).readContract();
+    expect(reply.demo).toEqual(sampleNotice());
+  });
+
+  it("keeps an additive field and a command or event it was not built for", async () => {
+    const body = { ...contractInfo(DEMO), later: true, commands: ["SomethingNew"] };
+    const reply = await createApi(asFetch(respond(JSON.stringify(body)))).readContract();
+    expect(reply.commands).toEqual(["SomethingNew"]);
+  });
+
+  it.each([
+    ["an empty body", ""],
+    ["an HTML page", "<html><body>502</body></html>"],
+    ["JSON that is not a contract", '{"detail":"Not Found"}'],
+    ["a JSON array", "[]"],
+    ["a contract of another version", JSON.stringify({ ...contractInfo(), v: 2 })],
+    ["events that are not a list", JSON.stringify({ ...contractInfo(), events: {} })],
+    ["a missing demo field", JSON.stringify({ v: 1, events: [], commands: [] })],
+    ["a demo field that is not an object", JSON.stringify({ ...contractInfo(), demo: true })],
+    [
+      "a notice version that is not a whole number",
+      JSON.stringify(contractInfo({ notice_version: 1.5, retention_days: 30 })),
+    ],
+    [
+      "a retention that is text",
+      JSON.stringify({ ...contractInfo(), demo: { notice_version: 1, retention_days: "30" } }),
+    ],
+    [
+      "a demo field with no retention",
+      JSON.stringify({ ...contractInfo(), demo: { notice_version: 1 } }),
+    ],
+  ])("rejects %s as malformed, never carrying its text", async (_name, body) => {
+    const error = await createApi(asFetch(respond(body, 200)))
+      .readContract()
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ClientError);
+    expect(error).toMatchObject({ kind: "malformed_response", status: 200 });
+  });
+
+  it("reports a refused connection as a network failure with no status", async () => {
+    const fetchFn = vi.fn(() => Promise.reject(new TypeError("Failed to fetch")));
+    const error = await createApi(fetchFn as unknown as typeof fetch)
+      .readContract()
+      .catch((e: unknown) => e);
     expect(error).toMatchObject({ kind: "network", status: null });
   });
 });

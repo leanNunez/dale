@@ -1,6 +1,6 @@
 // The one hook that owns a conversation: the reducer plus the calls that feed it (D21). It holds
 // no rule of its own; whether a press is possible is decided by `canPressDale` on the state.
-import { useReducer, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 
 import { ClientError, createApi, type Api } from "../api/client";
 import type { ResponseEnvelope } from "../contract";
@@ -32,6 +32,49 @@ export function useConversation(api: Api = defaultApi) {
     return latest.current;
   }
 
+  // On load the page reads what the host is (DD42). Local mode is what the state starts as, so a
+  // local host (or one that cannot be read: the host still refuses what demo mode refuses) changes
+  // nothing and starts no render. `apply` only reads refs and dispatches.
+  useEffect(() => {
+    let current = true;
+    api
+      .readContract()
+      .then((contract) => {
+        if (current && contract.demo !== null) apply({ type: "contract_received", contract });
+      })
+      .catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [api]);
+
+  // The host's answer `notice_not_accepted` says what this page knows of its notice is stale or
+  // was never read (a failed read on load, a redeploy that bumped the version): the page reads the
+  // contract again, once for that answer and never while a re-read is in flight, so a host that
+  // keeps refusing cannot make a loop. A local host never answers it, so nothing changes there.
+  const alive = useRef(true);
+  const rereading = useRef(false);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  function readContractAgain() {
+    if (rereading.current) return;
+    rereading.current = true;
+    api
+      .readContract()
+      .then((contract) => {
+        if (alive.current && contract.demo !== null) apply({ type: "contract_received", contract });
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        rereading.current = false;
+      });
+  }
+
   /** Applies a start and reports whether the reducer took it (it returns the same state if not). */
   function begin(start: Action): boolean {
     const before = latest.current;
@@ -42,6 +85,7 @@ export function useConversation(api: Api = defaultApi) {
     try {
       const envelope = await request();
       apply({ type: "envelope_received", envelope });
+      if (envelope.error?.code === "notice_not_accepted") readContractAgain();
       return envelope;
     } catch (error) {
       const failure = error instanceof ClientError ? error.kind : "malformed_response";

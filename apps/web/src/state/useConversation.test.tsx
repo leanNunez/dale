@@ -4,13 +4,17 @@ import { describe, expect, it } from "vitest";
 import { ClientError } from "../api/client";
 import {
   CONVERSATION,
+  DEMO,
   OTHER_CONVERSATION,
   PROPOSAL_A,
   assistantText,
+  contractInfo,
   envelope,
+  failure,
   summary,
 } from "../test/factories";
 import { fakeApi } from "../test/fakeApi";
+import { initialState } from "./reducer";
 import { useConversation } from "./useConversation";
 
 async function withSummaryShown() {
@@ -163,5 +167,165 @@ describe("useConversation", () => {
     act(() => hook.result.current.press());
     await release(new Error("boom"));
     expect(hook.result.current.state.error?.code).toBe("malformed_response");
+  });
+});
+
+describe("reading the contract again when the host refuses the notice (DD42)", () => {
+  const settle = () => act(async () => void (await Promise.resolve()));
+  const refusal = () => failure("notice_not_accepted", { conversation_id: null });
+
+  it("reads once more when a create is refused after a failed read on load", async () => {
+    const { api, release } = fakeApi();
+    api.readContract.mockRejectedValueOnce(new ClientError("network", null));
+    api.readContract.mockResolvedValue(contractInfo(DEMO));
+    const { result } = renderHook(() => useConversation(api));
+    await settle();
+    expect(result.current.state.demo).toBeNull();
+
+    act(() => result.current.start());
+    await release(refusal());
+    await settle();
+    expect(api.readContract).toHaveBeenCalledTimes(2);
+    expect(result.current.state.demo).toEqual({ notice: DEMO, noticeAccepted: false });
+    expect(result.current.state.error?.code).toBe("notice_not_accepted");
+  });
+
+  it("takes the new notice version, and asks for its acceptance again, after a redeploy", async () => {
+    const { api, release } = fakeApi();
+    api.readContract.mockResolvedValueOnce(contractInfo(DEMO));
+    const next = { ...DEMO, notice_version: DEMO.notice_version + 1 };
+    api.readContract.mockResolvedValue(contractInfo(next));
+    const { result } = renderHook(() => useConversation(api));
+    await settle();
+
+    act(() => result.current.start());
+    await release(refusal());
+    await settle();
+    expect(result.current.state.demo).toEqual({ notice: next, noticeAccepted: false });
+  });
+
+  it("reads once per refusal, never in a loop", async () => {
+    const { api, release } = fakeApi();
+    api.readContract.mockResolvedValue(contractInfo(DEMO));
+    const { result } = renderHook(() => useConversation(api));
+    await settle();
+    expect(api.readContract).toHaveBeenCalledTimes(1);
+
+    act(() => result.current.start());
+    await release(refusal());
+    await settle();
+    expect(api.readContract).toHaveBeenCalledTimes(2);
+
+    act(() => result.current.start());
+    await release(refusal());
+    await settle();
+    await settle();
+    expect(api.readContract).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads nothing more for a refusal that arrives while a re-read is in flight", async () => {
+    const { api, release } = fakeApi();
+    api.readContract.mockResolvedValueOnce(contractInfo(DEMO));
+    let answer: (value: ReturnType<typeof contractInfo>) => void = () => undefined;
+    api.readContract.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const { result } = renderHook(() => useConversation(api));
+    await settle();
+
+    act(() => result.current.start());
+    await release(refusal());
+    expect(api.readContract).toHaveBeenCalledTimes(2);
+    act(() => result.current.start());
+    await release(refusal());
+    expect(api.readContract).toHaveBeenCalledTimes(2);
+
+    await act(async () => answer(contractInfo(DEMO)));
+    expect(api.readContract).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the state when the re-read fails, and reads again only at the next refusal", async () => {
+    const { api, release } = fakeApi();
+    api.readContract.mockResolvedValueOnce(contractInfo(DEMO));
+    api.readContract.mockRejectedValueOnce(new ClientError("network", null));
+    api.readContract.mockResolvedValue(contractInfo(DEMO));
+    const { result } = renderHook(() => useConversation(api));
+    await settle();
+
+    act(() => result.current.start());
+    await release(refusal());
+    await settle();
+    expect(result.current.state.demo?.notice).toEqual(DEMO);
+    expect(result.current.state.error?.code).toBe("notice_not_accepted");
+    expect(api.readContract).toHaveBeenCalledTimes(2);
+
+    act(() => result.current.start());
+    await release(refusal());
+    await settle();
+    expect(api.readContract).toHaveBeenCalledTimes(3);
+  });
+
+  it("reads nothing more for any other answer, in local mode", async () => {
+    const { api, release } = fakeApi();
+    const { result } = renderHook(() => useConversation(api));
+    await settle();
+
+    act(() => result.current.start());
+    await release(envelope({ events: [assistantText(1)] }));
+    act(() => void result.current.send("hola"));
+    await release(failure("demo_paused", { seq: 1 }));
+    act(() => void result.current.send("hola"));
+    await release(failure("turn_deadline_exceeded", { seq: 1 }));
+    act(() => void result.current.send("hola"));
+    await release(failure("rate_limited", { seq: 1 }));
+    await settle();
+    expect(api.readContract).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("reading the contract on load (DD42)", () => {
+  const settle = () => act(async () => void (await Promise.resolve()));
+
+  it("reads the contract once, with no request of the conversation", async () => {
+    const { api } = fakeApi();
+    renderHook(() => useConversation(api));
+    await settle();
+    expect(api.readContract).toHaveBeenCalledTimes(1);
+    expect(api.createConversation).not.toHaveBeenCalled();
+  });
+
+  it("sets the notice state from the demo field", async () => {
+    const { api } = fakeApi();
+    api.readContract.mockResolvedValue(contractInfo(DEMO));
+    const { result } = renderHook(() => useConversation(api));
+    await settle();
+    expect(result.current.state.demo).toEqual({ notice: DEMO, noticeAccepted: false });
+    expect(result.current.state.inFlight).toBe("none");
+  });
+
+  it("stays the v0.2 page, state untouched, when the host is local", async () => {
+    const { api } = fakeApi();
+    const { result } = renderHook(() => useConversation(api));
+    await settle();
+    expect(result.current.state).toBe(initialState);
+  });
+
+  it("stays the v0.2 page, with no error shown, when the contract cannot be read", async () => {
+    const { api } = fakeApi();
+    api.readContract.mockRejectedValue(new ClientError("network", null));
+    const { result } = renderHook(() => useConversation(api));
+    await settle();
+    expect(result.current.state).toBe(initialState);
+  });
+
+  it("keeps a conversation's state when the contract arrives after a create", async () => {
+    const { api, release } = fakeApi();
+    let answer: (value: ReturnType<typeof contractInfo>) => void = () => undefined;
+    api.readContract.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const { result } = renderHook(() => useConversation(api));
+    act(() => result.current.start());
+    await release(envelope({ events: [assistantText(1)] }));
+    await act(async () => answer(contractInfo(DEMO)));
+    expect(result.current.state.demo?.notice).toEqual(DEMO);
+    expect(result.current.state.chat).toHaveLength(1);
+    expect(result.current.state.conversationId).toBe(CONVERSATION);
   });
 });

@@ -26,3 +26,11 @@ export function sampleEvent<T extends WebEvent["type"]>(
 }
 
 export const sampleEnvelope = () => sample("response_envelope") as ResponseEnvelope;
+
+const notices = import.meta.glob<unknown>("../../../../contracts/v1/notice.json", {
+  eager: true,
+  import: "default",
+});
+
+/** `contracts/v1/notice.json`: the two values the host's `demo` field carries (DD42). */
+export const sampleNotice = () => Object.values(notices)[0];
