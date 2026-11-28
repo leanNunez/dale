@@ -12,23 +12,23 @@ from dale.channels.web.conversations import WebConversation
 from dale.channels.web.errors import WebErrorCode
 from dale.channels.web.registry import DemoRegistry
 from dale.shared.customer_input import CustomerText
-from tests.unit.channels.web.test_conversations import HELLO, WAIT, FakeBackend, said
-from tests.unit.channels.web.test_demo_registry import (
+from tests.support.clocks import Clock
+from tests.unit.channels.web.fakes import (
     MINUTE,
     NOT_FOUND,
     A,
     B,
-    Clock,
     Factory,
     Policy,
+    Waiter,
     created,
     demo,
     lent,
     on_thread,
 )
+from tests.unit.channels.web.test_conversations import HELLO, WAIT, FakeBackend, said
 
 PAUSED = WebErrorCode.DEMO_PAUSED
-LONG = 60.0  # a `wait_idle` bound no passing test reaches: a missed notify fails at `WAIT`
 
 
 class Mutex(threading.Condition):
@@ -60,22 +60,6 @@ def observed(monkeypatch: pytest.MonkeyPatch, registry: DemoRegistry) -> Mutex:
     mutex = Mutex()
     monkeypatch.setattr(registry, "_mutex", mutex)
     return mutex
-
-
-class Waiter:
-    """`wait_idle(LONG)` on its own thread; `result` joins it within `WAIT`."""
-
-    def __init__(self, registry: DemoRegistry) -> None:
-        self.out: list[bool] = []
-        self._thread = threading.Thread(
-            target=lambda: self.out.append(registry.wait_idle(LONG)), daemon=True
-        )
-        self._thread.start()
-
-    def result(self) -> bool:
-        self._thread.join(WAIT)
-        assert self.out, "wait_idle was not woken by the last end"
-        return self.out[0]
 
 
 def test_a_request_counts_until_it_ends_also_on_an_exception() -> None:

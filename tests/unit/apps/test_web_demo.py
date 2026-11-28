@@ -30,9 +30,9 @@ from dale.channels.web.errors import WebErrorCode
 from dale.erp_sim.public import SessionCustomer
 from dale.shared.customer_input import CustomerText
 from dale.shared.errors import ErrorCode, Failure, Result
+from tests.support.clocks import Clock
 from tests.unit.apps.demo.test_settings import REQUIRED
 from tests.unit.channels.web.test_conversations import HELLO, FakeBackend
-from tests.unit.channels.web.test_demo_registry import Clock
 
 PAUSED = WebErrorCode.DEMO_PAUSED
 REQUEST = ModelRequest((), (), ({"role": "user", "content": "hola"},))

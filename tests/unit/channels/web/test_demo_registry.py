@@ -4,7 +4,6 @@ tombstones that answer `demo_reset` to their owner, and one mutex that is never 
 conversation is lent or a backend is built."""
 
 import threading
-from collections.abc import Callable
 from uuid import UUID
 
 import pytest
@@ -21,6 +20,22 @@ from dale.channels.web.errors import WebErrorCode
 from dale.channels.web.registry import TOMBSTONES, DemoRegistry
 from dale.shared.customer_input import CustomerText, Key, KeyPress
 from dale.shared.errors import ErrorCode
+from tests.support.clocks import Clock
+from tests.unit.channels.web.fakes import (
+    MINUTE,
+    NOT_FOUND,
+    A,
+    B,
+    C,
+    Factory,
+    Policy,
+    created,
+    demo,
+    lent,
+    on_thread,
+    reset,
+    visitor,
+)
 from tests.unit.channels.web.test_conversations import (
     DONE,
     HELLO,
@@ -32,131 +47,6 @@ from tests.unit.channels.web.test_conversations import (
     code,
     said,
 )
-
-MINUTE = 60.0
-NOT_FOUND = WebErrorCode.CONVERSATION_NOT_FOUND
-
-
-def visitor(n: int, ip: str = "203.0.113.7") -> Visitor:
-    return Visitor(n.to_bytes(32, "big"), ip)
-
-
-A, B, C = visitor(1), visitor(2), visitor(3)
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = 1_000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-class Factory:
-    """Counts its builds; with `gate` set, each build waits for it; `fail` raises once."""
-
-    def __init__(self) -> None:
-        self.built = 0
-        self.fail: BaseException | None = None
-        self.gate: threading.Event | None = None
-        self.progress = threading.Condition()
-
-    def __call__(self) -> FakeBackend:
-        with self.progress:
-            self.built += 1
-            self.progress.notify_all()
-        if self.gate is not None:
-            assert self.gate.wait(WAIT)
-        if self.fail is not None:
-            failure, self.fail = self.fail, None
-            raise failure
-        return FakeBackend()
-
-
-type Answer = WebErrorCode | BaseException | None
-
-
-class Policy:
-    """The demo policy port (design §4 steps 6 and 8): each call is logged, and answers its
-    `admits`, `creates` or `turns` (a code, `None` to let the request on, or an exception it
-    raises). With `gate` set, a call named `gated` (any call when empty) signals `entered` and
-    waits for it."""
-
-    def __init__(self, log: list[str] | None = None) -> None:
-        self.log = [] if log is None else log
-        self.admits: Answer = None
-        self.creates: Answer = None
-        self.turns: Answer = None
-        self.counted: list[Visitor] = []
-        self.turned: list[Visitor] = []
-        self.gate: threading.Event | None = None
-        self.gated, self.entered = "", threading.Event()
-
-    def admit(self) -> WebErrorCode | None:
-        return self._answer("admit", self.admits)
-
-    def count_create(self, visitor: Visitor) -> WebErrorCode | None:
-        self.counted.append(visitor)
-        return self._answer("count_create", self.creates)
-
-    def count_turn(self, visitor: Visitor) -> WebErrorCode | None:
-        self.turned.append(visitor)
-        return self._answer("count_turn", self.turns)
-
-    def _answer(self, name: str, answer: Answer) -> WebErrorCode | None:
-        self.log.append(name)
-        if self.gate is not None and self.gated in ("", name):
-            self.entered.set()
-            assert self.gate.wait(WAIT)
-        if isinstance(answer, BaseException):
-            raise answer
-        return answer
-
-
-def demo(
-    live: int = 10,
-    clock: Clock | None = None,
-    factory: Factory | None = None,
-    policy: Policy | None = None,
-) -> DemoRegistry:
-    return DemoRegistry(
-        factory or Factory(),
-        policy or Policy(),
-        clock=clock or Clock(),
-        live=live,
-        idle_ttl=1800.0,
-        concurrent_turns=4,
-        conversation_turns=20,
-    )
-
-
-def created(registry: DemoRegistry, who: Visitor) -> WebConversation:
-    talk = registry.create(who)
-    assert isinstance(talk, WebConversation)
-    return talk
-
-
-def lent(registry: DemoRegistry, conversation_id: UUID, who: Visitor | None) -> object:
-    with registry.using(conversation_id, who) as found:
-        return found
-
-
-def reset(registry: DemoRegistry) -> None:
-    """The registry side of the nightly reset (O11): drain, end every conversation, reopen."""
-    registry.begin_drain()
-    assert registry.wait_idle(0)
-    registry.end_all()
-    registry.reopen()
-
-
-def on_thread[T](run: Callable[[], T]) -> T:
-    """`run` on its own thread, with a bounded join: a call that blocks fails the test."""
-    out: list[T] = []
-    thread = threading.Thread(target=lambda: out.append(run()), daemon=True)
-    thread.start()
-    thread.join(WAIT)
-    assert out, "the call blocked"
-    return out[0]
 
 
 def test_an_eleventh_create_is_busy_and_the_ten_stay_live() -> None:  # S17.3
