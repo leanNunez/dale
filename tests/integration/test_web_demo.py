@@ -28,8 +28,7 @@ from dale.brain.infrastructure import tables as brain
 from dale.brain.infrastructure.anthropic_model import AnthropicModel
 from dale.channels.web.app import create_app
 from dale.channels.web.conversations import PRESS_WAIT
-from dale.channels.web.demo import NOTICE, TranscriptSink, Visitor
-from dale.channels.web.errors import WebErrorCode
+from dale.channels.web.demo import NOTICE, TranscriptSink
 from dale.channels.web.guard import AllowList
 from dale.channels.web.registry import DemoRegistry
 from dale.channels.web.session import COOKIE
@@ -85,11 +84,11 @@ class Client:
 class Open:
     """Step 8 that lets everything on, so the other cases run past the daily limits (log D94)."""
 
-    def count_create(self, visitor: Visitor) -> WebErrorCode | None:
-        return None
+    def count_create(self, session_hash: bytes, ip: str) -> bool:
+        return True
 
-    def count_turn(self, visitor: Visitor) -> WebErrorCode | None:
-        return None
+    def count_turn(self, ip: str) -> bool:
+        return True
 
 
 OPEN = Open()

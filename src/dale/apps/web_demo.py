@@ -13,11 +13,11 @@ mode to `registry`, which builds a `DemoRegistry`, never an `InMemoryRegistry` (
   and today's spend leaves room for the reference request; any failure is `demo_paused`. The
   answer is kept for `ADMIT_SECONDS` on a monotonic clock, under a lock, so any number of
   requests and probes cost at most one read a second (log D93). The scheduler's liveness joins
-  it in slice 12a. Step 8 (`count_create`, `count_turn`) goes to `Counters`, in production
-  `Limits` over the daily SQL counters: a refusal is `rate_limited`, a store error `demo_paused`
-  (O3; log D94, D100).
+  it in slice 12a. Step 8 (`count_create`, `count_turn`) asks `Counters`, in production
+  the daily SQL counters: a refusal is `rate_limited`, a store error `demo_paused` (O3; log
+  D94, D100, D118).
 - **Transcripts** (O9, DD40; log D102, D103). `Transcripts`, the channel's `TranscriptSink`,
-  writes each event as sent, one `usage` row per model call priced by the ledger's `cost_micros`
+  writes each event as sent, one `usage` row per model call priced by `cost_micros`
   and the reply's `error` code; `failures` is for the heartbeat (slice 12a). `cost_of` prices a
   request's calls the same way for its log line (log D105).
 - **Startup** (S14.6, S4.8). `settings_error` refuses a company other than El Hornero (the
@@ -40,9 +40,10 @@ from dale.apps.compose import ChannelBackend, Verifier, compose_for, resolve_cus
 from dale.apps.demo import settings as demo_settings
 from dale.apps.demo.control import SqlControl
 from dale.apps.demo.counters import SqlCounters
-from dale.apps.demo.ledger import SqlSpendLedger, cost_micros, quotes_statement, reference_request
+from dale.apps.demo.ledger import SqlSpendLedger, quotes_statement
 from dale.apps.demo.prices import PRICES
 from dale.apps.demo.settings import DemoSettings
+from dale.apps.demo.spend import cost_micros, reference_request
 from dale.apps.demo.transcripts import Row, SqlTranscripts
 from dale.brain.application.model_port import (
     MODEL_SETTINGS,
@@ -80,34 +81,12 @@ class Ledger(AttemptGate, Protocol):
 
 
 class Counters(Protocol):
-    """Step 8 of design §4 (DD37): `Limits` over the SQL counters in production."""
-
-    def count_create(self, visitor: Visitor) -> WebErrorCode | None: ...
-
-    def count_turn(self, visitor: Visitor) -> WebErrorCode | None: ...
-
-
-class Store(Protocol):
-    """The daily counters (`dale.apps.demo.counters`): `True` counted, `False` at a limit."""
+    """The daily counters (`dale.apps.demo.counters`): `True` counted, `False` at a limit; a
+    store error raises."""
 
     def count_create(self, session_hash: bytes, ip: str) -> bool: ...
 
     def count_turn(self, ip: str) -> bool: ...
-
-
-class Limits:
-    """`Counters` over the daily counters: a refusal is `rate_limited`, and a store error raises,
-    which the registry answers with `demo_paused` (O3 S3.5; log D89, D100)."""
-
-    def __init__(self, store: Store) -> None:
-        self._store = store
-
-    def count_create(self, visitor: Visitor) -> WebErrorCode | None:
-        counted = self._store.count_create(visitor.session_hash, visitor.client_ip)
-        return None if counted else WebErrorCode.RATE_LIMITED
-
-    def count_turn(self, visitor: Visitor) -> WebErrorCode | None:
-        return None if self._store.count_turn(visitor.client_ip) else WebErrorCode.RATE_LIMITED
 
 
 class Gate:
@@ -127,7 +106,9 @@ class Gate:
 
 
 class Policy:
-    """The `DemoPolicy` of the web channel over the switch, the ledger and the counters."""
+    """The `DemoPolicy` of the web channel over the switch, the ledger and the counters. Step 8 is
+    one call each: a refusal of the daily counters is `rate_limited`, and a store error raises,
+    which the registry answers with `demo_paused` (O3 S3.5; log D89, D94, D100, D118)."""
 
     def __init__(
         self,
@@ -163,10 +144,11 @@ class Policy:
         return None
 
     def count_create(self, visitor: Visitor) -> WebErrorCode | None:
-        return self._counters.count_create(visitor)
+        counted = self._counters.count_create(visitor.session_hash, visitor.client_ip)
+        return None if counted else WebErrorCode.RATE_LIMITED
 
     def count_turn(self, visitor: Visitor) -> WebErrorCode | None:
-        return self._counters.count_turn(visitor)
+        return None if self._counters.count_turn(visitor.client_ip) else WebErrorCode.RATE_LIMITED
 
 
 class Transcripts:
@@ -269,7 +251,7 @@ def registry(
     ledger = SqlSpendLedger(engine, demo.daily_cap_micros, clock, monotonic=monotonic)
     gate = Gate(switch, ledger)
     reference = reference_request(who.company_name)
-    counted = Limits(SqlCounters(engine, demo, clock)) if counters is None else counters
+    counted = SqlCounters(engine, demo, clock) if counters is None else counters
     policy = Policy(switch, ledger, reference, counted, monotonic=monotonic)
 
     composed = partial(compose_for, engine, clock=clock, verifier=verifier, channel="web")

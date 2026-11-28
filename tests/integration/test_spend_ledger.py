@@ -13,13 +13,9 @@ import sqlalchemy as sa
 from sqlalchemy import Engine, create_engine
 
 from dale.apps.demo.day import day_of
-from dale.apps.demo.ledger import (
-    SqlSpendLedger,
-    cost_micros,
-    reference_request,
-    reserve_micros,
-)
+from dale.apps.demo.ledger import SqlSpendLedger
 from dale.apps.demo.prices import PRICES
+from dale.apps.demo.spend import cost_micros, reference_request, reserve_micros
 from dale.apps.demo.tables import spend_day, spend_request
 from dale.brain.application.fencing import customer_message
 from dale.brain.application.model_port import (

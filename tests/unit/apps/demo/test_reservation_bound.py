@@ -7,14 +7,14 @@ from decimal import Decimal
 
 import pytest
 
-from dale.apps.demo.ledger import (
+from dale.apps.demo.prices import PRICES
+from dale.apps.demo.spend import (
     FRAMING_TOKENS,
     cost_micros,
     prompt_bound,
     reference_request,
     reserve_micros,
 )
-from dale.apps.demo.prices import PRICES
 from dale.brain.application.fencing import customer_message
 from dale.brain.application.model_port import MODEL_SETTINGS, ModelRequest, Usage
 from dale.brain.application.prompt import system_blocks
