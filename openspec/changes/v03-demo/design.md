@@ -253,6 +253,8 @@ The reseed runs only after the drain reports zero in flight and every conversati
 
 ## 15. Slice plan
 
+Note (2026-11-28, log D106-D112): the remaining slices were replanned after the slice 10b audit; `tasks.md` holds the current order, the 600-line budget and the trims. The table below is the original plan.
+
 Each figure is an upper bound of authored lines including tests; generated files, lockfiles and reports are excluded. Each target is at most 330.
 
 | # | Slice | Depends on | ~Lines |

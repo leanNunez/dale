@@ -1,7 +1,7 @@
 # Tasks: Dale v0.3 "Probalo vos" (change `v03-demo`)
 
-Sources: `specs/web-channel/spec.md` (delta W5, W8, W11, W14, W17, W19), `specs/verified-order/spec.md` (delta R9), `specs/demo-operations/spec.md` (O1-O11), `specs/release-gate/spec.md` (G1-G9), `design.md` (DD26-DD46, §1-§16), `proposal.md` and `decision-log.md` (D1-D20 binding; D14 pending).
-Preflight: execution_mode auto, artifact_store hybrid, delivery_strategy ask-on-risk, review_budget_lines 400, strict_tdd false (every behavior task still names its test, and RED comes before GREEN).
+Sources: `specs/web-channel/spec.md` (delta W5, W8, W11, W14, W17, W19), `specs/verified-order/spec.md` (delta R9), `specs/demo-operations/spec.md` (O1-O11), `specs/release-gate/spec.md` (G1-G9), `design.md` (DD26-DD46, §1-§16), `proposal.md` and `decision-log.md` (D1-D20 binding, with D20's slice shape superseded for the remaining work by the replan D106-D112; D14 pending).
+Preflight: execution_mode auto, artifact_store hybrid, delivery_strategy ask-on-risk, review_budget_lines 600 from slice RP on (400 through slice 11a2; log D107), strict_tdd false (every behavior task still names its test, and RED comes before GREEN).
 The Review Workload Forecast is right below; the Coverage check is at the end of this file.
 
 ## Review Workload Forecast
@@ -9,18 +9,18 @@ The Review Workload Forecast is right below; the Coverage check is at the end of
 | Field | Value |
 |---|---|
 | Estimated changed lines | About 8,500-10,000 authored lines (sum of the slice ceilings: about 10,450), excluding `openspec/`, recordings, reports, lockfiles and generated contract, TS and notice files |
-| 400-line budget risk | High for the change; every slice is planned at 330 lines or fewer |
+| 600-line budget risk | Medium from slice RP on (log D107): every remaining slice is planned at 360 lines or fewer, since actuals ran 1.64 times the plan through slice 10b (log D106); about 4,750 planned lines remain (about 7,800 at that ratio). Through slice 11a2 the budget was 400 and the risk High |
 | Chained PRs recommended | Yes |
-| Suggested split | 38 PRs in table order: 0 → 1a → 1b → 2a → … → 16b → 17 |
+| Suggested split | 59 PRs in table order (41 built through 11a2, 18 left after the replan, log D106): 0 → 1a → … → 11a2 → RP → R1 → R2 → P → 13a → 13b → 13c → 14 → L → 11b → 12a → 12b → 15a → 15b → 15c → 16a → 16b → 17 |
 | Delivery strategy | ask-on-risk |
 | Chain strategy | pending (proposed: feature-branch-chain with `dev` as the tracker branch, as in v0.1 and v0.2) |
 
 Decision needed before apply: Yes
 Chained PRs recommended: Yes
 Chain strategy: pending
-400-line budget risk: High
+600-line budget risk: Medium (log D107)
 
-Note: the slices with the least slack are 1b, 2c, 6b, 9b, 11a, 13b and 14 (330 each). If one crosses 400, split it on the same branch into two commits and two PRs, and report the split. Slice 0 counts 0 lines (`openspec/` is excluded).
+Note: through slice 11a2 the budget was 400, and the slices split fourteen times to stay under it (log D26-D104). From slice RP on the budget is 600 (log D107) and each remaining slice is planned at 360 lines or fewer. If one crosses 600, split it on the same branch into two commits and two PRs, and report the split. Slices 0 and RP count only the size guard's own files (`openspec/` is excluded).
 
 ## How to read this file
 
@@ -32,7 +32,7 @@ Note: the slices with the least slack are 1b, 2c, 6b, 9b, 11a, 13b and 14 (330 e
 - Model hint: `Opus high` for logic with invariants (deadline, retry loop, spend cap, guard, session, registry, counters, reset, release checks, deploy scripts), `Sonnet high` for code otherwise, `Sonnet medium` for docs.
 - Tasks marked **GATED (user)** wait for the user. They are never automated and never run on the orchestrator's initiative.
 - No Anthropic key, no `secrets.anthropic…` reference and no SSH credential ever goes into CI or a tracked file; `scripts/check_no_api_key.sh` must pass on every PR. Live runs use the owner's own `ant` profile. No recording or video of the demo is made (log P2).
-- Every phase ends with a closing task: blind review, a PR body with "Known pending items", a conventional commit with the slice title, and the PR size guard output in the PR body.
+- Every phase ends with a closing task: blind review, a PR body with "Known pending items", a conventional commit with the slice title, and the PR size guard output in the PR body. From slice RP on, the blind review follows log D112: a finding must name a visitor-reachable or money-reachable path to block; any other finding is a NIT for a later refactor.
 
 ## PR slices
 
@@ -79,27 +79,32 @@ Note: the slices with the least slack are 1b, 2c, 6b, 9b, 11a, 13b and 14 (330 e
 | 10b | `feat(apps): count demo creates and turns with the daily counters` (split, log D101) | `v03-slice-10b-counter-wiring` | `v03-slice-10-counters` | 247 | 10 | yes (limits) | Opus high |
 | 11a | `feat(apps): save demo transcripts with usage and cost` | `v03-slice-11a-transcripts` | `v03-slice-10b-counter-wiring` | 400 | 10 | yes (privacy) | Opus high |
 | 11a2 | `feat(web): log one JSON line per demo request` (split, log D104) | `v03-slice-11a2-request-log` | `v03-slice-11a-transcripts` | 293 | 11a | yes (privacy) | Opus high |
-| 11b | `feat(apps): add transcript purge and failure export` | `v03-slice-11b-purge-export` | `v03-slice-11a2-request-log` | 300 | 11a | yes (privacy) | Sonnet high |
-| 12a | `feat(apps): add the demo scheduler tick` | `v03-slice-12a-scheduler` | `v03-slice-11b-purge-export` | 280 | 11a, 9c | no | Opus high |
-| 12b | `feat(apps): add the nightly reset with pause and drain` | `v03-slice-12b-reset` | `v03-slice-12a-scheduler` | 320 | 12a | yes (no reseed under a live conversation) | Opus high |
-| 13a | `feat(web): read the demo contract and derive the demo page states` | `v03-slice-13a-page-states` | `v03-slice-12b-reset` | 280 | 8a | no | Sonnet high |
-| 13b | `feat(web): add the notice banner, accept step, conversation reference and state views` | `v03-slice-13b-page-notice` | `v03-slice-13a-page-states` | 330 | 13a | no | Sonnet high |
-| 13c | `feat(web): serve the privacy page` | `v03-slice-13c-privacy` | `v03-slice-13b-page-notice` | 240 | 13b | no | Sonnet high |
-| 14 | `build: add the image, Compose and Caddy files` | `v03-slice-14-packaging` | `v03-slice-13c-privacy` | 330 | 4 | yes (exposure) | Sonnet high |
-| 15a | `feat(release): check the live report against the pre-registered criterion` | `v03-slice-15a-report-check` | `v03-slice-14-packaging` | 300 | 1a, 6a | yes (release gate) | Opus high |
-| 15b | `feat(release): refuse a stale report, price drift or a changed case set` | `v03-slice-15b-stale-check` | `v03-slice-15a-report-check` | 240 | 15a | yes (release gate) | Opus high |
+| RP | `docs(openspec): replan v03-demo after the slice 10b audit` (log D106) | `v03-replan-after-audit` | `v03-slice-11a2-request-log` | 8 | 11a2 | no | Opus high |
+| R1 | `refactor: single sources and public helpers` (log D111) | `v03-slice-r1-single-sources` | `v03-replan-after-audit` | 360 | 11a2 | no (no behavior change) | Sonnet high |
+| R2 | `refactor(tests): named seams instead of mutex hold counting` (log D111; may split R2a/R2b) | `v03-slice-r2-test-seams` | `v03-slice-r1-single-sources` | 360 | R1 | no (no behavior change) | Sonnet high |
+| P | `feat(web): bound presses and transcript growth per conversation` (log D111) | `v03-slice-p-press-bounds` | `v03-slice-r2-test-seams` | 360 | R1, 9b, 11a, 7b | yes (spend, alerting) | Opus high |
+| 13a | `feat(web): read the demo contract and derive the demo page states` (moved, log D108) | `v03-slice-13a-page-states` | `v03-slice-p-press-bounds` | 280 | 8a, P | no | Sonnet high |
+| 13b | `feat(web): add the notice banner, accept step, conversation reference and state views` (moved, log D108) | `v03-slice-13b-page-notice` | `v03-slice-13a-page-states` | 330 | 13a | no | Sonnet high |
+| 13c | `feat(web): serve the privacy page` (moved, log D108) | `v03-slice-13c-privacy` | `v03-slice-13b-page-notice` | 260 | 13b | no | Sonnet high |
+| 14 | `build: add the image, Compose and Caddy files` (moved, log D108) | `v03-slice-14-packaging` | `v03-slice-13c-privacy` | 330 | 4 | yes (exposure) | Sonnet high |
+| L | `test: run the image, Caddy and a browser locally` (log D111) | `v03-slice-l-local-run` | `v03-slice-14-packaging` | 240 | 14, 13c, P | no | Sonnet high |
+| 11b | `feat(apps): add transcript purge` (trimmed, log D109) | `v03-slice-11b-purge` | `v03-slice-l-local-run` | 150 | 11a | yes (privacy) | Sonnet high |
+| 12a | `feat(apps): add the demo scheduler tick` (trimmed, log D109) | `v03-slice-12a-scheduler` | `v03-slice-11b-purge` | 240 | 11a, 9c | no | Opus high |
+| 12b | `feat(apps): add the nightly reset with pause and drain` (rewritten, log D109) | `v03-slice-12b-reset` | `v03-slice-12a-scheduler` | 340 | 12a | yes (no reseed under a live conversation) | Opus high |
+| 15a | `feat(release): check the live report against the pre-registered criterion` (trimmed, log D109) | `v03-slice-15a-report-check` | `v03-slice-12b-reset` | 240 | 1a, 6a | yes (release gate) | Opus high |
+| 15b | `feat(release): refuse a stale report, price drift or a changed case set` (trimmed, log D109) | `v03-slice-15b-stale-check` | `v03-slice-15a-report-check` | 170 | 15a | yes (release gate) | Opus high |
 | 15c | `ci(release): add the tag-only release workflow and the image scan` | `v03-slice-15c-release-workflow` | `v03-slice-15b-stale-check` | 300 | 15b, 14 | yes (credentials) | Opus high |
-| 16a | `feat(deploy): add the server deploy and rollback script` | `v03-slice-16a-server-deploy` | `v03-slice-15c-release-workflow` | 320 | 15c | yes (shell, SSH) | Opus high |
-| 16b | `feat(deploy): add the owner deploy script and the smoke check` | `v03-slice-16b-owner-deploy` | `v03-slice-16a-server-deploy` | 320 | 16a | yes (shell, SSH) | Opus high |
-| 17 | `docs: add the v0.3 runbook, release notes and READMEs` | `v03-slice-17-release` | `v03-slice-16b-owner-deploy` | 250 | all | no | Sonnet medium |
+| 16a | `feat(deploy): add the server deploy script` (trimmed, log D109) | `v03-slice-16a-server-deploy` | `v03-slice-15c-release-workflow` | 220 | 15c | yes (shell, SSH) | Opus high |
+| 16b | `feat(deploy): add the owner deploy script and the smoke check` (trimmed, log D109) | `v03-slice-16b-owner-deploy` | `v03-slice-16a-server-deploy` | 240 | 16a | yes (shell, SSH) | Opus high |
+| 17 | `docs: add the v0.3 runbook, release notes and READMEs` (extended, log D111) | `v03-slice-17-release` | `v03-slice-16b-owner-deploy` | 320 | all | no | Sonnet medium |
 
-Parallelism: one writer at a time, and all slices stay stacked in table order (sequential). Slices 3, 13a, 13b, 13c, 14, 15a and 15b do not depend logically on the 6-12 chain, so they could be written earlier if the stack is reordered; the table order is the default.
+Parallelism: one writer at a time, and all slices stay stacked in table order (sequential). The replan (log D108) put the refactors R1 and R2 first, then the press and transcript bounds (P), then the page and packaging (13a-14) and the local end-to-end run (L), so the demo is visitor-visible and runnable before the reset, release and deploy slices; slices 13a-14 and 15a-15b still do not depend logically on 11b-12b.
 
 ## Hard gates (user-owned, never automated)
 
 | Gate | Task | Why it waits |
 |---|---|---|
-| Privacy contact email and approval of the banner, accept and privacy wording | 13c.3 | Owner's words and a public address (proposal gate 4). It blocks the tag, not slices 14-16 |
+| Privacy contact email and approval of the banner, accept and privacy wording | 13c.3 | Owner's words and a public address (proposal gate 4). It blocks the tag, not slices 14-16b; slice L runs with a placeholder |
 | Buy the server | 17.5 | Spends money (D5) |
 | Domain and DNS | 17.6 | D14 is pending; buying a domain spends money |
 | Demo API workspace and key with its USD 15/month limit; key placed on the server | 17.7 | Account action and credential (D3, D7) |
@@ -107,6 +112,7 @@ Parallelism: one writer at a time, and all slices stay stacked in table order (s
 | Merge the release PR `dev` to `main` | 17.12 | Explicit approval |
 | Tag `v0.3` | 17.13 | Starts the release workflow and publishes the image |
 | Public deploy | 17.14 | Acts on the public server (D2) |
+| Dead-man alert on the server | 17.14a | Acts on the server and the owner's alert channel (log D111) |
 | Resume the demo after the first deploy | 17.15 | The first deploy stays `paused, initial` until the owner has looked at it |
 
 ## Work units: tests, harness, rollback
@@ -124,13 +130,16 @@ Parallelism: one writer at a time, and all slices stay stacked in table order (s
 | 8 | `uv run pytest tests/unit/channels/web tests/unit/test_pr_size_guard.py` | `uv run python -m dale.channels.web.schema_gen` leaves `git diff --exit-code contracts/` clean; a local host answers with no `Set-Cookie` | `errors.py`, `contract.py`, `demo.py`, `client.py`, `session.py`, guard step 2, `notice.json` |
 | 9 | `uv run pytest tests/unit/channels/web tests/integration/test_web_demo.py` | demo host on a throwaway database with the replay model: two `curl` cookie jars create two conversations; a foreign cookie gets 404; no live model | the registry port, `registry.py`, the demo route branch, `web_demo.py` |
 | 10 | `uv run pytest tests/integration/test_demo_counters.py` | same demo host: a 4th create from one cookie jar gets 429 | `counters.py` and the stub it replaces |
-| 11 | `uv run pytest tests/integration/test_transcripts.py tests/integration/test_demo_purge_export.py tests/unit/test_ci_workflow.py` | `python -m dale.apps.demo export` with `--since`, `--only-failures` and `--out` set to a scratch directory writes a 0600 file | `transcripts.py`, the sink port and its calls, the CLI commands, the tracked-files rule |
+| R | `uv run pytest` (full suite) and both models' replay evals, unchanged expectations; `uv run lint-imports` | N/A: no behavior change | the moved helpers and modules of R1 and R2 |
+| P | `uv run pytest tests/unit/channels/web/test_demo_registry.py tests/unit/channels/web/test_demo_routes.py tests/integration/test_transcripts.py tests/unit/apps/demo/test_cli.py tests/integration/test_demo_status.py` | demo host with the replay model: a 21st press gets 429 and starts no verifier process; `status` on a paused demo exits 4 | the press count, the event cap, `REFUSED`, the IP default, `ALERT` |
+| 11 | `uv run pytest tests/integration/test_transcripts.py tests/integration/test_demo_purge.py` | `python -m dale.apps.demo purge --expired` and `purge --conversation <ref>` against a throwaway database (the export is deferred, log D109) | `transcripts.py`, the sink port and its calls, the `purge` command |
 | 12 | `uv run pytest tests/unit/apps/demo/test_scheduler.py tests/integration/test_nightly_reset.py` | demo host: `python -m dale.apps.demo reset`, then `status` shows `ok` and an old id gets 410 | `reset.py`, the scheduler start, the new `status` fields |
 | 13 | `cd apps/web && npx vitest --run` and `uv run pytest tests/unit/channels/web/test_page_files.py` | built page served by the demo host in headless Chrome: banner, accept step and `/privacidad` (read-only) under the CSP; no message sent | `apps/web/src` demo components and copy, the privacy page, `page.py` |
 | 14 | `uv run pytest tests/unit/test_deploy_files.py tests/unit/test_no_api_key_script.py` | `docker build` and a local Compose run with a throwaway database (14.4) | `Dockerfile`, `.dockerignore`, `deploy/compose.yml`, `deploy/Caddyfile`, `deploy/db/init.sh` |
+| L | `uv run pytest tests/unit/test_local_demo_run.py` and the stub's test | `scripts/local_demo_run.sh up`, the browser checklist, `logs`, `down` (L.3); no key, no live model | `scripts/local_demo_run.sh`, `scripts/local_model_stub.py`, any seam L.1 logs |
 | 15 | `uv run pytest tests/unit/test_check_release.py tests/unit/test_release_workflow.py tests/unit/test_scan_image.py` | `uv run python scripts/check_release.py` against a temporary repository; the real workflow runs only on the GATED tag (17.13) | `check_release.py`, `release.yml`, `workflow_call`, `scan_image.sh` |
-| 16 | `uv run pytest tests/unit/test_dale_deploy.py tests/unit/test_deploy_sh.py` | stub `docker`, `ssh`, `gh`, `curl` and `nc` on `PATH`; the real deploy is GATED (17.14) | `deploy/server/dale-deploy.sh`, `deploy/deploy.sh`, `deploy/smoke.sh` |
-| 17 | `uv run pytest` (full suite), `uv run lint-imports` and the `web` job commands | GATED live run, tag and deploy | `README.md`, `README.es.md`, `docs/runbook.md`, `docs/releases/v0.3.md` |
+| 16 | `uv run pytest tests/unit/test_dale_deploy.py tests/unit/test_deploy_sh.py` | stub `docker`, `ssh`, `gh`, `curl` and `nc` on `PATH`; the real deploy is GATED (17.14); a failed smoke leaves the demo paused for the runbook's manual rollback (log D109) | `deploy/server/dale-deploy.sh`, `deploy/deploy.sh`, `deploy/smoke.sh` |
+| 17 | `uv run pytest` (full suite), `uv run lint-imports` and the `web` job commands | GATED live run, tag and deploy | `README.md`, `README.es.md`, `docs/runbook.md`, `docs/releases/v0.3.md`, `scripts/latency_report.py`, the privacy page text |
 
 ---
 
@@ -529,47 +538,72 @@ Split (log D104): slice 11a reached 400 / 400 with the sink alone. It splits alo
 - [x] 11a.4 Closing (slices 11a and 11a2): blind review (focus: nothing identifying is written), PR body with "Known pending items", size guard output.
   - Done 2026-11-28 (the PR body and its numbers wait for the push): blind review of slices 11a and 11a2 found nothing identifying in the transcript rows or the log lines. Folded: a refused turn writes no transcript row (log D102 corrected), an exception escaping the request writes an `internal_error` row, an early exception answers 500 and logs status 500; the private Starlette import goes in slice R1 (it replaces both private imports, here and in `session.py`, with one local helper). Size guard 396 / 400 for slice 11a against `v03-slice-10b-counter-wiring` and 398 / 400 for slice 11a2 against `v03-slice-11a-transcripts`.
 
-## Phase 11b: Purge and failure export (slice 11b, ~300 lines) [critical: privacy]
+## Phase RP: Replan after the slice 10b audit (slice RP, ~8 counted lines)
 
-Covers: O9 (S9.3, S9.4, S9.5, S9.6 purge side), O10 (S10.1, S10.2).
+Covers: log D106-D112. Branch `v03-replan-after-audit` (stacked on `v03-slice-11a2-request-log`).
+Model hint: Opus high.
+
+From here on the slices follow the replan (log D106): the PR size budget is 600 lines (log D107), each remaining slice is planned at 360 lines or fewer because actuals ran 1.64 times the plan, and the blind review of every remaining slice follows log D112 (a finding that names no visitor-reachable or money-reachable path is a NIT for a later refactor, not a blocker).
+
+- [x] RP.1 Raise the PR size budget to 600: `LIMIT = 600` and its docstring in `scripts/check_pr_size.py`; `tests/unit/test_pr_size_guard.py` expects `30 / 600` and fails a 601-line diff (log D107).
+  - Done 2026-11-28 in `c6d1b5d` (`chore(ci): raise the PR size budget to 600 lines`): `uv run pytest tests/unit/test_pr_size_guard.py -q` 13 passed; ruff check and format clean.
+- [x] RP.2 Replan the remaining work in this file, the decision log (D106-D112) and dated notes in the specs for what is deferred (log D109): slices R1, R2, P and L added, the page and packaging slices 13a-14 moved before 11b, slices 11b, 12a, 12b, 15a, 15b, 16a and 16b trimmed, slice 17 extended, and the coverage table updated.
+  - Done 2026-11-28 in the commit `docs(openspec): replan v03-demo after the slice 10b audit`.
+- [x] RP.3 Closing: structural readback (passive docs), PR body with "Known pending items", size guard output against `v03-slice-11a2-request-log` (/ 600).
+  - Done 2026-11-28 (the PR body waits for the push): structural readback of the slice table (8 columns on every row, each base the previous branch), the phase order, the coverage table and the dated spec notes; `uv run pytest tests/unit/test_pr_size_guard.py -q` 13 passed; size guard 8 / 600 against `v03-slice-11a2-request-log`.
+
+## Phase R1: Single sources and public helpers (slice R1, ~360 lines)
+
+Covers: no scenario (no behavior change); the code findings of the slice 10b audit (log D106, D111); the two items task 11a.3 carried here (the private Starlette import and the guard's private helpers).
 Model hint: Sonnet high.
 
-- [ ] 11b.1 RED in `tests/integration/test_demo_purge_export.py`: `purge --expired` with transcripts aged 31 and 29 days deletes only the first (S9.3); `purge --conversation <ref>` leaves none of its rows and keeps the others (S9.4, S9.6); the export of one verified and one `mismatch` conversation holds only the second (S10.1); a `--since` before retention shows no purged conversation (S10.2); the file is named dale-export-DATE.jsonl, mode 0600, with no field O9 forbids.
-- [ ] 11b.2 GREEN: `purge` and `export` in `src/dale/apps/demo/cli.py` and `src/dale/apps/demo/transcripts.py`.
-- [ ] 11b.3 RED then GREEN: the `tracked-files` job in `.github/workflows/ci.yml` fails on any tracked JSONL file outside evals/recordings/; `.gitignore` gains the pattern dale-export-*.jsonl; `tests/unit/test_ci_workflow.py` asserts the rule (S9.5).
-- [ ] 11b.4 Closing: blind review, PR body with "Known pending items", size guard output.
+Rule for the whole slice: no behavior change. The whole suite and both replay evals pass with their expectations unchanged; a test may change only its imports and the arguments it passes to a constructor.
 
-## Phase 12a: Scheduler tick (slice 12a, ~280 lines)
+- [ ] R1.1 RED then GREEN in `tests/unit/channels/web/test_paths.py`: one local `route_path(scope)` in `src/dale/channels/web/paths.py` equals the path Starlette's router matches, checked against the router itself (an app with and without a `root_path`, over `/v1/conversations`, `/v1/conversations/<id>/messages`, `/v1/contract`, `/health`, `/` and a page asset); a source scan finds no `starlette._` import under `src/`. GREEN: `session.py` and `request_log.py` call `route_path` instead of `starlette._utils.get_route_path`. RED: the module is missing.
+- [ ] R1.2 Refactor: `src/dale/channels/web/responses.py` holds `error_envelope`, `envelope_response`, `error_response`, a new `empty_envelope` (the envelope with no events the create routes build today) and the guard's secured send and reject, made public there (`secured`, `reject`); `guard.py`, `routes.py`, `request_log.py` and `app.py` import them from there and keep no copy.
+- [ ] R1.3 Refactor: `DemoRegistry`'s `live`, `idle_ttl`, `concurrent_turns` and `conversation_turns` become required keyword-only arguments, and the constants `LIVE`, `IDLE_TTL`, `CONCURRENT_TURNS` and `CONVERSATION_TURNS` in `registry.py` are deleted (`TOMBSTONES` stays); production passes the `DemoSettings` values, each test its own.
+- [ ] R1.4 Refactor: one business timezone constant and `day_of(instant)` in a new `src/dale/apps/demo/day.py`, used by `ledger.py`, `counters.py` and `status.py`; `MAX_CUSTOMER_TEXT` in `src/dale/shared/` used by the contract and the ledger; `StrEnum`s for the ledger outcomes and the pause reasons in `src/dale/apps/demo/tables.py`, with the CHECK tuples derived from them (migration 0006 is not touched, and `alembic check` stays clean).
+- [ ] R1.5 Refactor: one `fail_closed(log, what, error)` logging helper (the class name only for `sa.exc.DBAPIError`, `exc_info=True` otherwise), used by every broad handler, placed where import-linter lets each caller reach it (`uv run lint-imports` stays at 18 kept); one `StartupError(exit_code, message)` in `src/dale/apps/web.py` for the startup refusals; one `resolve_customer` in `src/dale/apps/compose.py`; the shared environment parsers in a new `src/dale/apps/env.py`.
+- [ ] R1.6 Cleanup: drop the stale slice-number narration from docstrings; delete `prices_for` and `NoPriceError` from `src/dale/apps/demo/prices.py` (and their cases in `tests/unit/apps/demo/test_prices.py`) if `src/` still has no caller.
+- [ ] R1.7 Proof: ruff format and check, mypy strict, `uv run lint-imports`, `bash scripts/check_no_api_key.sh`, the full suite and both models' replay evals pass with the same counts as slice 11a2 plus the new `test_paths.py` cases; record the counts in the Done note.
+- [ ] R1.8 Closing: blind review (focus: no behavior change; log D112 applies), PR body with "Known pending items", size guard output (/ 600). If the slice crosses 600, split it on the same branch: R1a holds R1.1-R1.2 (web channel), R1b holds R1.3-R1.6 (apps), and report the split.
 
-Covers: O9 (S9.3 nightly), O11 (tick), W17 (TTL sweep), design §6.
+## Phase R2: Named test seams and module layout (slice R2, ~360 lines)
+
+Covers: no scenario (no behavior change); the test findings of the slice 10b audit (log D106, D111).
+Model hint: Sonnet high.
+
+Same rule as R1: no behavior change, and the suite and the replay evals keep their expectations.
+
+- [ ] R2.1 RED then GREEN: the drain tests in `tests/unit/channels/web/test_demo_drain.py` stop counting `Mutex` acquisitions; `DemoRegistry` calls named hooks at `admit`, `commit` and `end` (no-ops by default, or gates a test can hold), and each drain case waits on the hook it means. RED: a case written against a hook fails before the hook exists. Every case the counting proved is kept.
+- [ ] R2.2 Tests: shared fakes and clocks move to `tests/support/` and the web channel fakes to `tests/unit/channels/web/fakes.py` (today `test_demo_drain.py` and `test_demo_routes.py` import them from `test_demo_registry.py`); the integration database helpers move to `tests/integration/conftest.py`; no copy is left behind.
+- [ ] R2.3 Refactor: `src/dale/apps/web_demo.py` becomes the package `src/dale/apps/web_demo/` (`policy.py`, `startup.py`, `wiring.py`, and an `__init__.py` that keeps every name `web.py` and the tests import); contract 13 still names `dale.apps.web_demo` and stays kept. `src/dale/apps/demo/ledger.py` splits into pure spend math and the SQL ledger. The `Limits` and `Policy.count_*` pass-throughs collapse into one call each.
+- [ ] R2.4 Proof: as R1.7.
+- [ ] R2.5 Closing: blind review (focus: no case lost its proof; log D112 applies), PR body with "Known pending items", size guard output (/ 600). If the slice crosses 600, split it on the same branch: R2a holds R2.1-R2.2 (tests), R2b holds R2.3 (layout), and report the split.
+
+## Phase P: Bound presses and transcript growth (slice P, ~360 lines) [critical: spend, alerting]
+
+Covers: O3 (S3.7 at the new default; S3.8 and S3.9 added by P.0), O9 (S9.7 and S9.8 added by P.0), O6 (S6.4 added by P.0), web-channel W13 (the demo-mode amendment of P.0), log D111.
 Model hint: Opus high.
 
-- [ ] 12a.1 RED in `tests/unit/apps/demo/test_scheduler.py` (fake clock): each tick writes the heartbeat and runs the TTL sweep; `purge_expired` runs once per Buenos Aires day, also after a failed reset; a tick's exception is caught; a dead thread makes policy step 6 answer `demo_paused`; a scheduler that does not start makes the host exit 2.
-- [ ] 12a.2 GREEN: the scheduler in `src/dale/apps/demo/reset.py` with its own `Drain` protocol (contract 13), the heartbeat write in `src/dale/apps/demo/status.py`, and the start in `src/dale/apps/web_demo.py`.
-- [ ] 12a.2a From the review of slice 7b (log D59), RED then GREEN: the host writes its effective daily cap with each heartbeat (an additive nullable column on `demo.host_status`, through the additive lint), and `status` prints that cap in preference to its own settings' cap, naming the source it used (`host` or `this command's settings`).
-- [ ] 12a.3 Closing: blind review, PR body with "Known pending items", size guard output.
+Why (log D106): today every press spawns the verifier and writes transcript rows with no per-conversation bound, a press of an id that is not pending still runs the verifier (`WebConversation._press` calls `self._verify(None)`, `src/dale/channels/web/conversations.py:256`), a turn the turn hook refuses with `demo_paused` still writes its rows (`routes.REFUSED` holds only `rate_limited`, `demo_busy` and `conversation_busy`), the IP conversation limit (10) equals the live cap (10), so one address can hold every slot, and a paused demo alerts nobody.
 
-## Phase 12b: Nightly reset (slice 12b, ~320 lines) [critical: no reseed under a live conversation]
-
-Covers: O11 (S11.1-S11.7), O6 (S6.1 remaining fields), DD32, DD33.
-Model hint: Opus high.
-
-- [ ] 12b.1 RED in `tests/integration/test_nightly_reset.py` (threads, fake clock, real Postgres): with none in flight, conversations end, ids get `demo_reset`, visitors are gone, the template stays and the demo resumes (S11.1); a turn in flight delays the reseed until it ends and a request meanwhile gets `demo_paused` (S11.2); a drain timeout runs no reseed, stays paused and records `drain_timeout` (S11.3); the startup refusal for a drain bound at or below max(deadline + 5 + 30, 60 + 30) + 30, which is also covered in 4.1 (S11.7); a failing reseed stays paused and `status` reports it (S11.4); a reseed failure stays paused AND decides whether `reopen()` runs (if not, the registry stays draining until restart and creates answer `demo_paused` even after an operator `resume`); log the choice (blind review of 9c); an operator pause survives (S11.5); ledger and transcripts are unchanged (S11.6); a failed step-1 write changes nothing and retries after 5 minutes; a missed 04:00 runs at the first tick.
-- [ ] 12b.2 GREEN: the reset steps in `src/dale/apps/demo/reset.py` and the `reset` command (sets `reset_requested_at`) in `src/dale/apps/demo/cli.py`.
-- [ ] 12b.3 RED then GREEN: the remaining `status` fields in `src/dale/apps/demo/status.py`: heartbeat age ("host not reporting" after 2 minutes), live conversations, turns today, failures in the last 24 hours, last reset result, transcript and reset failures (S6.1).
-  - Partly read since slice 7b (log D56): `status` already prints the heartbeat age with `host not reporting` after 2 minutes, the host's live, in-flight, transcript and reset failure counts, the last reset result and time, conversations today, errors in the last 24 h and today's counter sums. This task still checks each against the writers of 12a, 10 and 11a; `status` must print turns today once slice 10's turn counter exists (task 10.2a, log D59).
-- [ ] 12b.3a From the review of slice 7a (log D59), RED then GREEN in `tests/integration/test_nightly_reset.py`: a nightly reset that would not own its pause (the demo already paused, for example `paused(deploy)` or `paused(operator)`) runs no step, logs it and counts a reset failure; the pause stays as it was.
-- [ ] 12b.3b From the review of slice 7a (log D59), RED then GREEN: a host that starts with `paused(reset)` left by a crash keeps the demo paused (no reset resumes a pause it did not take in this process), and `status` flags it as left by a reset that did not finish, for the owner to resume.
-- [ ] 12b.4 Closing: blind review (focus: the reseed runs only at zero in flight with every conversation ended), PR body with "Known pending items", size guard output.
+- [ ] P.0 Spec delta (under `openspec/`, not counted), each with a dated note "(added 2026-11-28, log D111)": in `specs/demo-operations/spec.md`, the settings default "Conversations per IP per day" becomes 4 and S3.7 reads 4 and a 5th; new settings "Presses per conversation" 20 and "Transcript events per conversation" 500; an O3 limit row "Presses per conversation → `rate_limited`"; S3.8 (a 21st press gets `rate_limited`, spawns no verifier and writes no transcript row), S3.9 (in demo mode a press of an id that is not pending spawns no verifier); in O9, S9.7 (at the event cap the writes stop, the failure counter increments and the reply is unchanged) and S9.8 (a turn the turn hook refuses with `demo_paused` writes no row); in O6, S6.4 (`status` exits 4 when the demo is paused or the host is not reporting). In `specs/web-channel/spec.md`, a MODIFIED W13 for demo mode: a press refused before the brain (`proposal_not_found`, `proposal_not_pending`) answers its notice with no `VerdictIssued`, since nothing reached the brain or the database; local mode keeps S13.2.
+- [ ] P.1 RED in `tests/unit/channels/web/test_demo_registry.py` and `tests/unit/channels/web/test_demo_routes.py`: with a press cap of 2, the third press on one conversation answers `rate_limited` (429), the backend's `confirm` and `verify` are never called and the sink gets no call (S3.8); every press counts, a replayed one included; in demo mode a press of an id that is not pending answers `proposal_not_found` or `proposal_not_pending` with no `VerdictIssued` and `verify` is not called (S3.9); local mode keeps the v0.2 verdict on such a press (W13 S13.2).
+- [ ] P.2 GREEN: `DemoSettings.conversation_presses` (`DALE_DEMO_CONVERSATION_PRESSES`, default 20, bounded like the other counts, log D35), the per-conversation press count in `DemoRegistry`, checked under the registry's lock before `using` lends the conversation, and the demo-mode branch in `WebConversation._press`.
+- [ ] P.3 RED then GREEN in `tests/integration/test_transcripts.py` and `tests/unit/channels/web/test_demo_routes.py`: with an event cap of 5, a conversation's writes stop at the cap, each refused write increments `Transcripts.failures`, the reply is unchanged and other conversations still write (S9.7); a turn the turn hook refuses with `demo_paused` writes no row (S9.8). GREEN: `DemoSettings.transcript_events` (`DALE_DEMO_TRANSCRIPT_EVENTS`, default 500), the per-conversation count in `web_demo.Transcripts`, and `DEMO_PAUSED` in `routes.REFUSED`.
+- [ ] P.4 RED then GREEN: `DALE_DEMO_IP_CONVERSATIONS_PER_DAY` defaults to 4 in `src/dale/apps/demo/settings.py`; the settings tests and the S3.7 integration case use 4 and a 5th; ADR 0009 gets a dated note with the new default (the runbook names it in 17.2).
+- [ ] P.5 RED then GREEN in `tests/unit/apps/demo/test_cli.py` and `tests/integration/test_demo_status.py`: `status` exits 4 when the control reads paused (any reason) or the heartbeat is older than 2 minutes or in the future; 1 when a field is unreadable (unchanged, it takes precedence); 0 otherwise; the printed lines are unchanged (S6.4). GREEN: `ALERT = 4` in `src/dale/apps/demo/cli.py` (0, 1, 2 and `KEPT` 3 are taken).
+- [ ] P.6 Closing: blind review (focus: a refused press spawns nothing and writes nothing, and no visitor path grows rows or spawns processes without a bound), PR body with "Known pending items", size guard output (/ 600).
 
 ## Phase 13a: Demo contract and page states (slice 13a, ~280 lines)
 
-Covers: W19 (S19.1, S19.2 reducer), W5 (S5.3).
+Covers: W19 (S19.1, S19.2 reducer), W5 (S5.3), W13 demo-mode amendment (page side, log D111). Moved before 11b by the replan (log D108).
 Model hint: Sonnet high.
 
-- [ ] 13a.1 RED in `apps/web/src/state/reducer.test.ts` and `apps/web/src/api/client.test.ts`: the page reads `GET /v1/contract` (read-only) on load; each of the six codes derives its own `blocked` state; `demo_reset` clears `pendingProposalId` and offers a new conversation; the `demo` field sets the notice state.
+- [ ] 13a.1 RED in `apps/web/src/state/reducer.test.ts` and `apps/web/src/api/client.test.ts`: the page reads `GET /v1/contract` (read-only) on load; each of the six codes derives its own `blocked` state; `demo_reset` clears `pendingProposalId` and offers a new conversation; the `demo` field sets the notice state; a press answered with a notice and no `VerdictIssued` (demo mode, slice P) keeps the current summary and leaves the verdict panel as it was (S15.5); a press answered `rate_limited` blocks further presses with its own state.
 - [ ] 13a.2 GREEN: `apps/web/src/api/client.ts` and `apps/web/src/state/reducer.ts`; the generated TS type test still compiles over the samples (S5.3).
-- [ ] 13a.3 Closing: blind review, PR body with "Known pending items", size guard output.
+- [ ] 13a.3 Closing: blind review (log D112 applies), PR body with "Known pending items", size guard output (/ 600).
 
 ## Phase 13b: Notice, accept step, reference and state views (slice 13b, ~330 lines)
 
@@ -578,47 +612,97 @@ Model hint: Sonnet high.
 
 - [ ] 13b.1 RED (Vitest and Testing Library): each code shows its own Spanish state as text (S19.1); after `demo_reset` the Dale button is disabled and a new conversation is offered (S19.2); the banner shows in every state and links to `/privacidad` (read-only) (S7.1); the accept step sends `{notice_version}`; the reference shows `conversation_id` (S9.6); the trace panel lists tools in demo mode (S19.3); local mode shows no banner.
 - [ ] 13b.2 GREEN: `apps/web/src/components/NoticeBanner.tsx`, `apps/web/src/components/AcceptNotice.tsx`, `apps/web/src/components/DemoState.tsx`, `apps/web/src/components/ConversationReference.tsx`, copy in `apps/web/src/i18n/es.ts`, wiring in `apps/web/src/features/ConversationContainer.tsx`. Lint passes (no raw HTML sink).
-- [ ] 13b.3 Closing: blind review, PR body with "Known pending items" (the wording waits for 13c.3), size guard output.
+- [ ] 13b.3 Closing: blind review (log D112 applies), PR body with "Known pending items" (the wording waits for the owner gate 13c.3), size guard output (/ 600).
 
-## Phase 13c: Privacy page (slice 13c, ~240 lines)
+## Phase 13c: Privacy page (slice 13c, ~260 lines)
 
 Covers: O8 (S8.1), O9 (S9.6 privacy side), DD41.
 Model hint: Sonnet high.
 
 - [ ] 13c.1 RED in `tests/unit/channels/web/test_page_files.py`: `/privacidad` (read-only) and `/privacidad/` (read-only) return 200 with the CSP, the retention days and the HTML-escaped contact, with no redirect; the page states the purpose, what is stored, that IP and user agent are not stored, and asks for the conversation reference (S8.1, S9.6); no inline style or script; local mode is unchanged.
 - [ ] 13c.2 GREEN: `apps/web/public/privacidad/index.html`, `apps/web/public/privacidad/privacidad.css`, `PageFiles` in `src/dale/channels/web/page.py`, and the mount swap in `src/dale/channels/web/app.py`.
-- [ ] 13c.3 **GATED (user)**: the owner provides the privacy contact alias (it goes in the server settings only, never in a tracked file) and approves the banner, accept and privacy wording. A wording change bumps `NOTICE.version` and regenerates `contracts/v1/notice.json`. Never automated.
-- [ ] 13c.4 Closing: blind review, PR body with "Known pending items", size guard output.
+- [ ] 13c.3 **GATED (user)**: the owner provides the privacy contact alias (it goes in the server settings only, never in a tracked file) and approves the banner, accept and privacy wording, including the backups and nightly wipe text that 17.2b adds. A wording change bumps `NOTICE.version` and regenerates `contracts/v1/notice.json`. This stays an owner gate after the replan (log D106): it blocks the tag (17.13), not slices L-16b, which run with a placeholder contact. Never automated.
+- [ ] 13c.4 Closing: blind review (log D112 applies), PR body with "Known pending items", size guard output (/ 600).
 
 ## Phase 14: Image, Compose and Caddy (slice 14, ~330 lines) [critical: exposure]
 
 Covers: G6 (S6.3), G7 (no key names), G9 (S9.1 Compose side), DD44, design §9.
 Model hint: Sonnet high.
 
+The domain stays an owner gate (log D14, task 17.6): the Caddyfile reads `{$DALE_DOMAIN}`, and slice L runs it with a local hostname.
+
 - [ ] 14.1 RED in `tests/unit/test_deploy_files.py`: `db` publishes only `127.0.0.1:5432:5432`; `app` runs on `network_mode: host` with `read_only`, `cap_drop: [ALL]`, `no-new-privileges`, `stop_grace_period: 270s` and `env_file` paths under the root-only /etc/dale directory on the server; `migrate` is in profile `ops`; every image is pinned by digest; the Caddyfile has HSTS `max-age=31536000`, `request_body max_size 16KB`, `reverse_proxy 127.0.0.1:8000` and no response timeout; the Dockerfile runs as user 10001 with `DALE_WEB_PAGE_DIR=/app/page`; `.dockerignore` is an allow-list.
 - [ ] 14.1a From the review of slice 8b (log D71), RED then GREEN in `tests/unit/test_deploy_files.py`: the Caddyfile has no `header_up` that sets or passes `X-Forwarded-For`, `X-Real-IP` or `Forwarded`, and no `trusted_proxies` (nor a global `servers { trusted_proxies }`), so the last `X-Forwarded-For` element is always Caddy's own peer.
 - [ ] 14.2 GREEN: `Dockerfile`, `.dockerignore`, `deploy/compose.yml`, `deploy/Caddyfile`, `deploy/db/init.sh`.
 - [ ] 14.3 RED then GREEN: `scripts/check_no_api_key.sh` today scans only `*.py *.sh *.toml *.yml *.yaml *.cfg *.ini *.json *.jsonl` outside `openspec`, with assignment-shaped patterns; extend it to `Dockerfile`, `deploy/Caddyfile`, `.env*`, `.dockerignore` and the extensionless scripts under `deploy/`, with cases in `tests/unit/test_no_api_key_script.py` (a key-shaped assignment in each new file kind fails; Markdown stays unread).
 - [ ] 14.4 Runtime harness (local, no key, no model call): build the image and run it with a throwaway database; the page is served with no source tree mounted (S6.3), and `ss -ltn` shows the app and Postgres on `127.0.0.1` only (S9.1). Results go in the PR body.
-- [ ] 14.5 Closing: blind review (focus: nothing listens on a public interface, no key name in any file), PR body with "Known pending items", size guard output.
+- [ ] 14.5 Closing: blind review (focus: nothing listens on a public interface, no key name in any file; log D112 applies), PR body with "Known pending items", size guard output (/ 600).
 
-## Phase 15a: Live report and criterion check (slice 15a, ~300 lines) [critical: release gate]
+## Phase L: Local run of the image, Caddy and a browser (slice L, ~240 lines)
 
-Covers: G4 (S4.1-S4.5), G3 (S3.2 report side, S3.4, S3.7), threat matrix (Git repository selection).
+Covers: the first end-to-end run of the whole demo (log D106, D111): G6 (S6.3 local side), G9 (S9.1 local side), O7 (S7.1 in a real browser), W19 (S19.1 in a real browser), O3 (S3.6) and O9 (S9.2) on the captured request log, and the local latency figure for 17.9a.
+Model hint: Sonnet high.
+
+Never a live key and never a live model call: the host talks to a local model stub. The owner-gated pieces are stubbed: a local hostname (for example `dale.localhost`) with Caddy's internal CA stands in for the domain (D14) and public TLS, and a placeholder stands in for the privacy contact (13c.3).
+
+- [ ] L.1 RED then GREEN in `tests/unit/test_local_demo_run.py` (stub `docker` and `caddy` on `PATH` that log argv): `scripts/local_demo_run.sh` (`up`, `down`, `logs`) builds the image, starts Postgres on loopback with a throwaway volume that `down` removes, runs the migrations, starts the host in demo mode against the local model stub and Caddy on loopback with the local hostname; every published port is on `127.0.0.1`; it refuses to start when the model key variable is set in its environment (detected without naming the key in an assignment, so `bash scripts/check_no_api_key.sh` passes); `set -euo pipefail`, no `eval`. If the host needs a seam to reach the stub (for example the SDK's base URL taken from a setting), that seam and its test are the first commit of this task, logged.
+- [ ] L.2 RED then GREEN: the local model stub (`scripts/local_model_stub.py`, loopback only) answers the Messages API requests the adapter sends with the replies of one committed recording or a scripted reply, including `usage`; a unit test sends it the adapter's request shape and reads a reply the adapter parses.
+- [ ] L.3 Runtime run (manual, scripted where it can be; Playwright is not in `apps/web` devDependencies, so no browser automation is added: the numbered checklist lives in the header of `scripts/local_demo_run.sh`): in a real browser open the local hostname, see the banner, accept the notice, create a conversation, send a turn that prepares an order, press Dale, see the trace panel, the order panel and the verdict, open `/privacidad`; `curl` a create with a foreign `Origin` (refused); `ss -ltn` shows only loopback listeners; capture the request log with `logs` and check that it holds no IP, user agent, token or customer text. Record the results, a redacted log excerpt and the turn `latency_ms` values (for 17.9a) in the Done note.
+- [ ] L.4 Closing: blind review (focus: nothing leaves loopback, no key name, the run reaches no live model; log D112 applies), PR body with "Known pending items", size guard output (/ 600).
+
+## Phase 11b: Transcript purge (slice 11b, ~150 lines) [critical: privacy]
+
+Covers: O9 (S9.3, S9.4, S9.6 purge side). Trimmed by the replan (log D109): the failure export (O10 S10.1, S10.2) and the export-file rule (O9 S9.5) are deferred.
+Model hint: Sonnet high.
+
+- [ ] 11b.1 RED in `tests/integration/test_demo_purge.py`: `purge --expired` with transcripts aged 31 and 29 days deletes only the first (S9.3); `purge --conversation <ref>` leaves none of its rows and keeps the others (S9.4, S9.6); a malformed reference exits non-zero and deletes nothing.
+- [ ] 11b.2 GREEN: `purge` in `src/dale/apps/demo/cli.py` and `src/dale/apps/demo/transcripts.py`.
+- ~~11b.3~~ Dropped 2026-11-28 (log D109): the `tracked-files` rule for JSONL exports and the `dale-export-*.jsonl` ignore pattern, since no export is written. The `tracked-files` job itself stays: it also guards `.atl/` and `.env` files.
+- [ ] 11b.4 Closing: blind review (log D112 applies), PR body with "Known pending items", size guard output (/ 600).
+
+## Phase 12a: Scheduler tick (slice 12a, ~240 lines)
+
+Covers: O9 (S9.3 nightly), O11 (tick), W17 (TTL sweep), design §6.
 Model hint: Opus high.
 
-- [ ] 15a.1 RED in `tests/unit/test_check_release.py` (temporary git repositories): gates at 0 and pass^3 36 of 40 pass (S4.1); a missing report fails (S4.2); one false confirmation fails (S4.3); 34 of 40 fails (S4.4); `replay` fails while `live` and `record` pass (S4.5); a `-dirty` commit, a model other than `MODEL_SETTINGS.model`, empty `snapshot_ids` or `pass_3.cases` other than 40 fail (S3.2); `gates.disallowed_writes` 0 with `metrics.unexpected_writes` 1, or the reverse, fails (S3.7); of two reports for the same commit the newer by adding commit is the one read (S3.4). Threat cases: a `commit` value holding `--upload-pack=…` text and a malformed tag are refused before any git call.
-- [ ] 15a.2 GREEN: `scripts/check_release.py` (fixed argv, no shell, `cwd` from `__file__`, 40-hex commit and tag regex).
-- [ ] 15a.3 Closing: blind review (focus: every field is checked, nothing defaults to pass), PR body with "Known pending items", size guard output.
+- [ ] 12a.1 RED in `tests/unit/apps/demo/test_scheduler.py` (fake clock): each tick writes the heartbeat and runs the TTL sweep; `purge_expired` runs once per Buenos Aires day, also after a failed reset; a tick's exception is caught; a dead thread makes policy step 6 answer `demo_paused`; a scheduler that does not start makes the host exit 2.
+- [ ] 12a.2 GREEN: the scheduler in `src/dale/apps/demo/reset.py` with its own `Drain` protocol (contract 13), the heartbeat write in `src/dale/apps/demo/status.py`, and the start in `src/dale/apps/web_demo/` (the package of R2.3).
+- ~~12a.2a~~ Dropped 2026-11-28 (log D109): the host does not write its effective cap with the heartbeat; `status` keeps the line `daily cap (this command's settings)` (log D59).
+- [ ] 12a.3 Closing: blind review (log D112 applies), PR body with "Known pending items", size guard output (/ 600).
 
-## Phase 15b: Stale report, prices, case count and history (slice 15b, ~240 lines) [critical: release gate]
+## Phase 12b: Nightly reset (slice 12b, ~340 lines) [critical: no reseed under a live conversation]
 
-Covers: G5 (S5.1-S5.4), G4 (S4.6), G3 (S3.1, S3.2, S3.5, S3.6), threat matrix (literal pathspecs).
+Covers: O11 (S11.1-S11.7; S11.8 and S11.9 added by 12b.0), O6 (S6.1 remaining fields), DD32, DD33, design §6.
 Model hint: Opus high.
 
-- [ ] 15b.1 RED in `tests/unit/test_check_release.py`: only `README.md` and release notes changed after the report commit passes (S5.1); a changed file in the `dale` package fails (S5.2); a changed `db/roles.sql` fails (S5.4); a report commit that is not an ancestor fails (S5.3); a runtime price that differs from the eval pricing file fails (S4.6); 41 case files fail (S3.2); ADR 0013's commit after the first report commit fails (S3.1); a changed case file or `evals/harness/grader.py` between ADR 0013's commit and the report commit fails with no decision record added under `docs/decisions/` in that range and passes this rule with one (S3.5, S3.6); pathspecs after `--` are literal (a path named `:(glob)*` matches only itself).
-- [ ] 15b.2 GREEN in `scripts/check_release.py`: the guarded-path constant (the script itself and `db/roles.sql` included), the measurement-path rule, `git diff --quiet <commit> <tag> -- …`, the price comparison, the case count and the history order.
-- [ ] 15b.3 Closing: blind review (focus: the guarded paths, including `db/roles.sql`, match design §9), PR body with "Known pending items", size guard output.
+Rewritten by the replan (log D109): the former tasks 12b.3a and 12b.3b of log D59 skipped a reset under any pause the reset did not take, which contradicts design §6 (step 1 remembers whether the reset owns the pause, and step 5 resumes only then). The tasks below follow design §6.
+
+- [ ] 12b.0 Spec delta (under `openspec/`, not counted), with a dated note "(added 2026-11-28, log D109)": O11 gains S11.8 (a reset due under `paused(deploy)` runs no step, logs it, counts a reset failure and runs at the first tick after that pause ends) and S11.9 (a host that starts with `paused(reset)` left by a crash finishes the reseed and resumes).
+- [ ] 12b.1 RED in `tests/integration/test_nightly_reset.py` (threads, fake clock, real Postgres): with none in flight, conversations end, ids get `demo_reset`, visitors are gone, the brain rows of visitor customers (handoff notes included) are deleted (design §6 step 4), the template stays and the demo resumes (S11.1); a turn in flight delays the reseed until it ends and a request meanwhile gets `demo_paused` (S11.2); a drain timeout runs no reseed, stays paused and records `drain_timeout` (S11.3); the startup refusal for a drain bound at or below max(deadline + 5 + 30, 60 + 30) + 30, which is also covered in 4.1 (S11.7); a failing reseed stays paused and `status` reports it (S11.4); a reseed failure stays paused AND decides whether `reopen()` runs (if not, the registry stays draining until restart and creates answer `demo_paused` even after an operator `resume`); log the choice (blind review of 9c); ledger and transcripts are unchanged (S11.6); a failed step-1 write changes nothing and retries after 5 minutes; a missed 04:00 runs at the first tick.
+- [ ] 12b.2 GREEN: the reset steps in `src/dale/apps/demo/reset.py` and the `reset` command (sets `reset_requested_at`) in `src/dale/apps/demo/cli.py`.
+- [ ] 12b.3 RED then GREEN: the remaining `status` fields in `src/dale/apps/demo/status.py`: heartbeat age ("host not reporting" after 2 minutes), live conversations, turns today, failures in the last 24 hours, last reset result, transcript and reset failures (S6.1).
+  - Partly read since slice 7b (log D56): `status` already prints the heartbeat age with `host not reporting` after 2 minutes, the host's live, in-flight, transcript and reset failure counts, the last reset result and time, conversations today, errors in the last 24 h and today's counter sums. This task still checks each against the writers of 12a, 10 and 11a; `status` must print turns today once slice 10's turn counter exists (task 10.2a, log D59).
+- [ ] 12b.3a Rewritten 2026-11-28 (log D109, supersedes this part of log D59), RED then GREEN in `tests/integration/test_nightly_reset.py`: under an operator pause (`paused(operator)`, and likewise `paused(initial)`) the nightly reset runs every step (drain, `end_all`, reseed) and does not resume, so the pause stays as the operator left it (S11.5); under `paused(deploy)` it runs no step, logs it and counts a reset failure, and it runs at the first tick after the deploy resumes (S11.8).
+- [ ] 12b.3b Rewritten 2026-11-28 (log D109, supersedes this part of log D59), RED then GREEN: a host that starts with `paused(reset)` left by a crash finishes the reseed (the registry is empty at startup, so the drain and `end_all` are immediate) and resumes, since the reset owns that pause (S11.9); if that reseed fails, the demo stays paused and `status` reports it (S11.4).
+- [ ] 12b.4 Closing: blind review (focus: the reseed runs only at zero in flight with every conversation ended; log D112 applies), PR body with "Known pending items", size guard output (/ 600).
+
+## Phase 15a: Live report and criterion check (slice 15a, ~240 lines) [critical: release gate]
+
+Covers: G4 (S4.1-S4.5), G3 (S3.2 report side, S3.7). Trimmed by the replan (log D109): the run selection by adding commit (G3 S3.4) and the threat tests on the owner's own repository are deferred.
+Model hint: Opus high.
+
+- [ ] 15a.1 RED in `tests/unit/test_check_release.py` (temporary git repositories): gates at 0 and pass^3 36 of 40 pass (S4.1); a missing report fails (S4.2); one false confirmation fails (S4.3); 34 of 40 fails (S4.4); `replay` fails while `live` and `record` pass (S4.5); a `-dirty` commit, a model other than `MODEL_SETTINGS.model`, empty `snapshot_ids` or `pass_3.cases` other than 40 fail (S3.2); `gates.disallowed_writes` 0 with `metrics.unexpected_writes` 1, or the reverse, fails (S3.7); with several runs for the tag, the check reads the one with the highest run suffix (`<tag>-<model>.json`, then `-2`, `-3`, …).
+- [ ] 15a.2 GREEN: `scripts/check_release.py` (fixed argv, no shell, `cwd` from `__file__`, 40-hex commit and tag regex, `--` before pathspecs; these stay as practice without their threat tests, log D109).
+- [ ] 15a.3 Closing: blind review (focus: every field is checked, nothing defaults to pass; log D112 applies), PR body with "Known pending items", size guard output (/ 600).
+
+## Phase 15b: Stale report, prices, case count and history (slice 15b, ~170 lines) [critical: release gate]
+
+Covers: G5 (S5.1-S5.4), G4 (S4.6), G3 (S3.1, S3.2). Trimmed by the replan (log D109): the measurement-path rule (G3 S3.5, S3.6) and the literal-pathspec threat test are deferred.
+Model hint: Opus high.
+
+- [ ] 15b.1 RED in `tests/unit/test_check_release.py`: only `README.md` and release notes changed after the report commit passes (S5.1); a changed file in the `dale` package fails (S5.2); a changed `db/roles.sql` fails (S5.4); a report commit that is not an ancestor fails (S5.3); a runtime price that differs from the eval pricing file fails (S4.6); 41 case files fail (S3.2); ADR 0013's commit after the first report commit fails (S3.1).
+- [ ] 15b.2 GREEN in `scripts/check_release.py`: the guarded-path constant (the script itself and `db/roles.sql` included), `git diff --quiet <commit> <tag> -- …`, the price comparison, the case count and the history order.
+- [ ] 15b.3 Closing: blind review (focus: the guarded paths, including `db/roles.sql`, match design §9; log D112 applies), PR body with "Known pending items", size guard output (/ 600).
 
 ## Phase 15c: Release workflow and image scan (slice 15c, ~300 lines) [critical: credentials]
 
@@ -629,48 +713,53 @@ Model hint: Opus high.
 - [ ] 15c.2 GREEN: `.github/workflows/release.yml` and `workflow_call` in `.github/workflows/ci.yml`; `tests/unit/test_ci_workflow.py` updated.
 - [ ] 15c.3 RED then GREEN: `scripts/scan_image.sh` with `tests/unit/test_scan_image.py` over fixture filesystems: a `sk-ant-` value, a .env file and a dale-export file each fail; a clean tree passes (S6.2).
 - [ ] 15c.4 RED then GREEN in `tests/unit/test_no_api_key_script.py`: a workflow fixture naming an Anthropic key secret fails the script (S7.1); the real `.github/workflows/release.yml` passes.
-- [ ] 15c.5 Closing: blind review (focus: no path to a key or the server from CI), PR body with "Known pending items", size guard output.
+- [ ] 15c.5 Closing: blind review (focus: no path to a key or the server from CI; log D112 applies), PR body with "Known pending items", size guard output (/ 600).
 
-## Phase 16a: Server deploy and rollback (slice 16a, ~320 lines) [critical: shell, SSH]
+## Phase 16a: Server deploy (slice 16a, ~220 lines) [critical: shell, SSH]
 
-Covers: G8 (S8.1 server half, S8.3, S8.4, S8.5), threat matrix (shell and SSH).
+Covers: G8 (S8.1 server half, S8.3, S8.5), threat matrix (shell and SSH). Trimmed by the replan (log D109): the `rollback` command (G8 S8.4) becomes a manual runbook step (17.2).
 Model hint: Opus high.
 
-- [ ] 16a.1 RED in `tests/unit/test_dale_deploy.py` (stub `docker` and `curl` on `PATH` that log argv): `v0.3;rm -rf /`, a digest with a newline and an empty previous on rollback are refused before any `docker` call; a first deploy skips the pause and stays `paused, initial`; a digest mismatch starts nothing (S8.5); a failed migration runs `resume --if-reason deploy`, exits 1 and keeps the old image serving (S8.3); success checks local `/health` (read-only) with `Host` and `X-Forwarded-For` and records `current` and `previous`; `rollback` starts the previous version and checks it, or stops the app when there is none (S8.4).
+- [ ] 16a.1 RED in `tests/unit/test_dale_deploy.py` (stub `docker` and `curl` on `PATH` that log argv): `v0.3;rm -rf /` and a digest with a newline are refused before any `docker` call; a first deploy skips the pause and stays `paused, initial`; a digest mismatch starts nothing (S8.5); a failed migration runs `resume --if-reason deploy`, exits 1 and keeps the old image serving (S8.3); success checks local `/health` (read-only) with `Host` and `X-Forwarded-For` and records `current` and `previous` (the runbook's manual rollback reads `previous`).
 - [ ] 16a.2 GREEN: `deploy/server/dale-deploy.sh` (`set -euo pipefail`, no `eval`, quoted arguments).
-- [ ] 16a.3 Closing: blind review (focus: every argument validated before use), PR body with "Known pending items", size guard output.
+- [ ] 16a.3 Closing: blind review (focus: every argument validated before use; log D112 applies), PR body with "Known pending items", size guard output (/ 600).
 
-## Phase 16b: Owner deploy and smoke check (slice 16b, ~320 lines) [critical: shell, SSH]
+## Phase 16b: Owner deploy and smoke check (slice 16b, ~240 lines) [critical: shell, SSH]
 
-Covers: G8 (S8.1, S8.2), G9 (S9.1-S9.3), G6 (S6.3 public side), threat matrix (shell and SSH).
+Covers: G8 (S8.1, S8.2 report side), G9 (S9.1-S9.3), G6 (S6.3 public side), threat matrix (shell and SSH). Trimmed by the replan (log D109): the automatic rollback, the second smoke and the conditional resume after a failed smoke become a manual runbook step (17.2).
 Model hint: Opus high.
 
-- [ ] 16b.1 RED in `tests/unit/test_deploy_sh.py` (stub `gh`, `ssh`, `curl` and `nc`): a bad version is refused before `gh` or `ssh`; a release body with two digests or none is refused; the only remote command is sudo /opt/dale/dale-deploy with the version and digest (a server path, not a repository file), sent to the destination in `DALE_DEPLOY_SSH`; a passing smoke runs `resume --if-reason deploy` except on a first deploy (S8.1); a failing smoke runs `rollback`, smokes again, resumes only if that passes, and exits 1 (S8.2).
+- [ ] 16b.1 RED in `tests/unit/test_deploy_sh.py` (stub `gh`, `ssh`, `curl` and `nc`): a bad version is refused before `gh` or `ssh`; a release body with two digests or none is refused; the only remote command is sudo /opt/dale/dale-deploy with the version and digest (a server path, not a repository file), sent to the destination in `DALE_DEPLOY_SSH`; a passing smoke runs `resume --if-reason deploy` except on a first deploy (S8.1); a failing smoke runs no resume, leaves the demo `paused(deploy)`, prints the runbook's rollback step and exits 1 (S8.2 report side).
 - [ ] 16b.2 RED in `tests/unit/test_deploy_sh.py` for the smoke: missing HSTS fails (S9.3); `{}` not answering `notice_not_accepted` (local mode) fails (S9.2); HTTP not answering 301 or 308 fails; no CSP on `/` (read-only) fails (S6.3); a connectable port 8000 or 5432 fails (S9.1); the smoke calls only health, the page and the create route with `{}`.
 - [ ] 16b.3 GREEN: `deploy/deploy.sh` and `deploy/smoke.sh`.
-- [ ] 16b.4 Closing: blind review (focus: the smoke never reaches the model, resume only after a passing smoke), PR body with "Known pending items", size guard output.
+- [ ] 16b.4 Closing: blind review (focus: the smoke never reaches the model, resume only after a passing smoke; log D112 applies), PR body with "Known pending items", size guard output (/ 600).
 
-## Phase 17: Docs, live report, release and deploy (slice 17, ~250 lines)
+## Phase 17: Docs, live report, release and deploy (slice 17, ~320 lines)
 
-Covers: proposal Success Criteria, G1 (S1.1), G3 (S3.1), G5, G6 (S6.1), G8 (S8.1), G9 (S9.1), hard gates. Nothing past 17.4 runs without the user except 17.9 and 17.11.
+Covers: proposal Success Criteria, G1 (S1.1), G3 (S3.1), G5, G6 (S6.1), G8 (S8.1; S8.2 restart and S8.4 as runbook steps, log D109), G9 (S9.1), O6 (S6.4 alert side), log D10 (latency), hard gates. Nothing past 17.4 runs without the user except 17.9, 17.9a and 17.11; in 17.15a the owner only runs the reader on the server.
 Model hint: Sonnet medium.
 
 - [ ] 17.1 Update `README.md` and `README.es.md`: local and demo modes, the demo link (placeholder until D14), the notice; the fiction notice stays. Test: the README tests pass, and reading both end to end.
-- [ ] 17.2 Write `docs/runbook.md`: server setup, the variable names of the root-only env files (markdown only), installing `dale-deploy`, `pause`, `resume`, `status`, `reset`, `purge` on request, `export`, the uptime check, and the incident order (pause, disable the key, stop Compose, remove DNS).
-- [ ] 17.3 Write `docs/releases/v0.3.md`: scope, known pending, and a marked placeholder for the live report result.
-- [ ] 17.4 Run the full suite on the slice head: `uv run pytest`, both models' replay, `uv run lint-imports` (17 kept), ruff, ruff format check, mypy strict, the `web` job commands and `bash scripts/check_no_api_key.sh`.
+- [ ] 17.2 Write `docs/runbook.md`: server setup, the variable names of the root-only env files (markdown only, the new `DALE_DEMO_CONVERSATION_PRESSES` and `DALE_DEMO_TRANSCRIPT_EVENTS` and the IP default 4 included), installing `dale-deploy`, `pause`, `resume`, `status` and its exit codes, `reset`, `purge` on request, the uptime check, the incident order (pause, disable the key, stop Compose, remove DNS), and, from the replan (log D109, D111): the manual rollback after a failed smoke (deploy the recorded `previous` version and digest, smoke again, resume only if that smoke passes; with no previous version, stop the app), the backups (what is dumped, how often, where, how long they are kept, and a restore drill), the nightly wipe (what the 04:00 reset deletes and what it keeps), and a dead-man alert (a cron entry runs `status` every few minutes and alerts the owner on exit 4, paused or host not reporting, or exit 1, a field unreadable). The failure export is deferred (log D109), so the runbook names no `export`.
+- [ ] 17.2a Reconcile `openspec/changes/v03-demo/design.md` and `docs/decisions/0009-public-demo.md` with log D27, D31, D78, D93, D98, D99 and the replan (D106-D112): each place that still states the earlier choice gets the logged one or a dated note pointing to it.
+- [ ] 17.2b Add the backups and the nightly wipe to the privacy page (`apps/web/public/privacidad/index.html`, its test in `tests/unit/channels/web/test_page_files.py`); the wording goes to the owner with gate 13c.3.
+- [ ] 17.3 Write `docs/releases/v0.3.md`: scope, known pending (the deferred items of log D109 included), and a marked placeholder for the live report result.
+- [ ] 17.4 Run the full suite on the slice head: `uv run pytest`, both models' replay, `uv run lint-imports` (18 kept), ruff, ruff format check, mypy strict, the `web` job commands and `bash scripts/check_no_api_key.sh`.
 - [ ] 17.5 **GATED (user)**: buy the server (D5). Never automated.
 - [ ] 17.6 **GATED (user)**: choose the domain (D14), buy it if needed and set DNS; the orchestrator then records D14 in `openspec/changes/v03-demo/decision-log.md`. Never automated.
 - [ ] 17.7 **GATED (user)**: create the demo API workspace and key with its USD 15/month limit, place the key in the root-only app env file on the server, and set the other root-only files per the runbook. No key in any tracked file or CI. Never automated.
 - [ ] 17.8 Confirm every slice from 1a to 16b and this slice's docs are on `dev`, and that `prompt_fingerprint()` still equals the pin.
-- [ ] 17.9 Re-check both models' published prices. If they changed, update `evals/pricing.toml` and `src/dale/apps/demo/prices.py` in one commit on `dev` before the live run (guarded paths).
-- [ ] 17.10 **GATED (user, spends API credit)**: the owner runs the live Haiku release eval (40 cases, k = 3, effort medium, record mode) with their own `ant` profile on a clean `dev` commit after ADR 0013's commit, then commits `evals/reports/v0.3-claude-haiku-5-5.json` and its markdown twin. Every run is committed, a failed one too (a rerun adds `-2`, `-3`, … to the name), and the newest report for the release commit is the one that counts (log D21, G3 S3.3, S3.4). Changing a case file, the grader or the claim list after ADR 0013's commit needs a new decision record before the next run (S3.5). Evals never read the key variable or the key files. Never automated.
-- [ ] 17.11 Run `scripts/check_release.py` locally against `dev`; fill the release notes with the result (0 false confirmations, pass^3, turn latency p50 and p95 for log D10).
+- [ ] 17.9 Re-check both models' published prices. If they changed, update `evals/pricing.toml` and `src/dale/apps/demo/prices.py` in one commit on `dev` before the live run (guarded paths). Also check from the provider's published documentation whether a request answered with a 4xx or 5xx is billed; until that is verified the ledger keeps charging such an attempt at its worst case (log D110), and a change to that rule is a new decision row and its own slice.
+- [ ] 17.9a Latency (before 17.10; log D10, D111): a small reader (`scripts/latency_report.py`, with `tests/unit/test_latency_report.py`) takes request log lines on stdin and prints the count, p50 and p95 of `latency_ms` for `route: message`, and the same for `confirm`; run it on the request log captured in slice L and record the figures beside the 90 s deadline in `docs/releases/v0.3.md`. The local run uses a model stub, so its figures are the host's own floor, not the live model's.
+- [ ] 17.10 **GATED (user, spends API credit)**: the owner runs the live Haiku release eval (40 cases, k = 3, effort medium, record mode) with their own `ant` profile on a clean `dev` commit after ADR 0013's commit, then commits `evals/reports/v0.3-claude-haiku-5-5.json` and its markdown twin. Every run is committed, a failed one too (a rerun adds `-2`, `-3`, … to the name), and the run with the highest suffix for the release commit is the one the check reads (log D21, D109, G3 S3.3). Changing a case file, the grader or the claim list after ADR 0013's commit needs a new decision record before the next run (S3.5; a process rule since log D109, not checked by the script). Evals never read the key variable or the key files. Never automated.
+- [ ] 17.11 Run `scripts/check_release.py` locally against `dev`; fill the release notes with the result (0 false confirmations, pass^3). The eval reports hold no latency, so the turn latency in the notes is the local figure of 17.9a, marked as a floor, until 17.15a adds the live one (log D10).
 - [ ] 17.12 **GATED (user)**: merge the release PR `dev` to `main` with a merge commit (not squash or rebase), so the report commit stays an ancestor of the tag (G5 S5.3). Never automated.
 - [ ] 17.13 **GATED (user)**: tag `v0.3` on `main` and push it; the release workflow runs (S1.1) and records the digest (S6.1). The orchestrator only reads the result. Never automated.
 - [ ] 17.14 **GATED (user)**: the first public deploy with `deploy/deploy.sh v0.3` from the owner's machine; the smoke check passes (S8.1, S9.1) and the demo stays `paused, initial`. Never automated.
+- [ ] 17.14a **GATED (user)**: install the runbook's dead-man alert (the cron entry on the server and the owner's alert channel) and see it fire once on the `paused, initial` demo (exit 4). Never automated.
 - [ ] 17.15 **GATED (user)**: after a look, the owner resumes the demo on the server. Never automated.
-- [ ] 17.16 Closing: blind review of the docs diff, PR body with "Known pending items", size guard output (before 17.12).
+- [ ] 17.15a After the first live hours (at least 24 hours or 50 turns, whichever comes first), the owner runs the 17.9a reader on the server's request log and hands over only its output; the orchestrator records p50 and p95 against the 90 s deadline in the release notes and adds a decision row that keeps or changes the deadline (log D10).
+- [ ] 17.16 Closing: blind review of the docs diff (log D112 applies), PR body with "Known pending items", size guard output (/ 600, before 17.12).
 
 ---
 
@@ -686,11 +775,13 @@ Not tasks; copied into PR bodies and the release notes.
 - Carried from v0.2: claim detector false alarms, the "$" grader echo, paraphrase misses, the `Money` 2^53 bound, the SSE live reveal, the LLM claim judge.
 - Single VPS: patching and backups are in the runbook; no high availability.
 - A real screen-reader check of the new live states, by hand.
-- The 90 s deadline is revisited after the p50 and p95 of the release live run (log D10).
+- The 90 s deadline is revisited after the p50 and p95 of tasks 17.9a (local floor) and 17.15a (first live hours); the eval reports hold no latency (log D10).
+- Deferred by the replan (log D109): the failure export (O10 S10.1, S10.2, and O9 S9.5 with it), the host-reported daily cap (log D59), the automatic rollback after a failed smoke (G8 S8.2 restart side, S8.4; a manual runbook step), the run selection by adding commit and the measurement-path rule of the release check (G3 S3.4-S3.6; selection by the highest run suffix, and the measurement rule as a process rule), and the threat tests on the owner's own repository (`--upload-pack` text, malformed tag, literal pathspecs).
+- A model attempt answered with a 4xx or 5xx is charged at its worst case until it is verified that such a request is not billed (log D110, task 17.9).
 
 ## Coverage check
 
-Every requirement and scenario of the four specs maps to at least one task. Uncovered scenarios: none. Prefixes: W = web-channel, R = verified-order, O = demo-operations, G = release-gate.
+Every requirement and scenario of the four specs maps to at least one task. Uncovered scenarios: none; deferred scenarios are marked (log D109). Prefixes: W = web-channel, R = verified-order, O = demo-operations, G = release-gate.
 
 | Scenario | Task(s) | Scenario | Task(s) |
 |---|---|---|---|
@@ -704,7 +795,7 @@ Every requirement and scenario of the four specs maps to at least one task. Unco
 | W S14.4, S14.5 | 9e.1 | W S14.6 | 9e.2 |
 | W S17.1 | 9a.1 | W S17.2 | 9a.2 |
 | W S17.3, S17.4 | 9b.1 | W S17.5 | 9c.1 |
-| W S17.6 | 9a.1, 9a.2 | W S19.1 | 13a.1, 13b.1 |
+| W S17.6 | 9a.1, 9a.2 | W S19.1 | 13a.1, 13b.1, L.3 |
 | W S19.2 | 13a.1, 13b.1 | W S19.3 | 13b.1 |
 | R S9.1, S9.2 | existing v0.1 tests, 17.4 | R S9.3 | 2b.1 |
 | R S9.4-S9.6 | 2c.1 | R S9.7 | 2b.5 |
@@ -713,30 +804,38 @@ Every requirement and scenario of the four specs maps to at least one task. Unco
 | O S1.1 | 4.1 | O S1.2 | 4.3, 9e.4a |
 | O S2.1, S2.3, S2.4 | 8c.1 | O S2.2 | 9b.1, 9d.1 |
 | O S3.1 | 10.1, 10.1b | O S3.2 | 9d.2a |
+| O S3.8, S3.9 (added by P.0) | P.1, P.2 | W S13.2 demo-mode amendment (P.0) | P.1, 13a.1 |
 | O S3.3 | 10.1, 10.1b | O S3.4 | 9d.2a |
-| O S3.5 | 10.1b | O S3.6 | 8b.2, 10.1, 10.1a, 11a.1, 11a.3 |
-| O S3.7 | 10.1, 10.1b | O S4.1, S4.3, S4.4, S4.6, S4.7 | 6b.1 |
+| O S3.5 | 10.1b | O S3.6 | 8b.2, 10.1, 10.1a, 11a.1, 11a.3, L.3 |
+| O S3.7 | 10.1, 10.1b, P.4 (default 4) | O S4.1, S4.3, S4.4, S4.6, S4.7 | 6b.1 |
 | O S4.2, S4.5 | 6b.1, 9e.3 | O S4.8 | 9e.2 |
 | O S5.1, S5.5 | 7a.1, 9e.3 | O S5.2, S5.3 | 9e.3 |
 | O S5.4 | 9d.2b | O S6.1 | 7b.1, 10.2a, 12b.3 |
+| O S6.4 (added by P.0) | P.5, 17.2, 17.14a | | |
 | O S6.2, S6.3 | 7a.3 | O S7.1 | 13b.1 |
+| O S7.1 (browser) | L.3 | | |
 | O S7.2 | 8a.1, 9d.2b, 9e.1 | O S7.3 | 9d.2b |
-| O S8.1 | 13c.1 | O S9.1, S9.2 | 11a.1 |
+| O S8.1 | 13c.1, 17.2b | O S9.1, S9.2 | 11a.1 (S9.2 also L.3) |
 | O S9.3 | 11b.1, 12a.1 | O S9.4 | 11b.1 |
-| O S9.5 | 11b.3 | O S9.6 | 11b.1, 13b.1, 13c.1 |
-| O S10.1, S10.2 | 11b.1 | O S11.1 | 12b.1 |
-| O S11.2 | 9c.1, 12b.1 | O S11.3-S11.6 | 12b.1 |
+| O S9.5 | deferred (log D109; 11b.3 dropped) | O S9.6 | 11b.1, 13b.1, 13c.1 |
+| O S9.7, S9.8 (added by P.0) | P.3 | | |
+| O S10.1, S10.2 | deferred (log D109) | O S11.1 | 12b.1 |
+| O S11.2 | 9c.1, 12b.1 | O S11.3, S11.6 | 12b.1 |
+| O S11.4 | 12b.1, 12b.3b | O S11.5 | 12b.3a |
+| O S11.8 (added by 12b.0) | 12b.3a | O S11.9 (added by 12b.0) | 12b.3b |
 | O S11.7 | 4.1, 12b.1 | | |
 | G S1.1 | 15c.1, 17.13 | G S1.2, S1.3 | 15c.1 |
 | G S2.1, S2.2 | 15c.1 | G S3.1 | 1a.1, 1a.3, 15b.1, 17.10 |
 | G S3.2 | 15a.1, 15b.1 | G S3.3 | 17.10 |
-| G S3.4, S3.7 | 15a.1 | G S3.5, S3.6 | 15b.1 |
+| G S3.4 | deferred (log D109); 15a.1 reads the highest run suffix | G S3.7 | 15a.1 |
+| G S3.5, S3.6 | deferred (log D109); a process rule in 17.10 | | |
 | G S4.1-S4.5 | 15a.1 | | |
 | G S4.6 | 6a.1, 15b.1 | G S5.1-S5.4 | 15b.1, 17.12 |
 | G S6.1 | 15c.1, 17.13 | G S6.2 | 15c.3 |
-| G S6.3 | 14.4, 16b.2 | G S7.1 | 14.3, 15c.4 |
+| G S6.3 | 14.4, 16b.2, L.3 | G S7.1 | 14.3, 15c.4 |
 | G S7.2 | 15c.1 | G S8.1 | 16a.1, 16b.1, 17.14 |
-| G S8.2 | 16b.1 | G S8.3-S8.5 | 16a.1 |
-| G S9.1 | 14.1, 14.4, 16b.2, 17.14 | G S9.2, S9.3 | 16b.2 |
+| G S8.2 | 16b.1 (exit 1 and report); the restart of the previous version is deferred to the runbook, 17.2 (log D109) | G S8.3, S8.5 | 16a.1 |
+| G S8.4 | deferred to the runbook, 17.2 (log D109) | | |
+| G S9.1 | 14.1, 14.4, L.3, 16b.2, 17.14 | G S9.2, S9.3 | 16b.2 |
 
-Requirements: W5, W8, W11, W14, W17, W19, R9, O1-O11 and G1-G9 each map to the tasks of their scenarios above. Threat matrix (design §11): Git repository selection → 15a.1, 15b.1; push state → 15c.1; shell and SSH → 16a.1, 16b.1; rows marked N/A are omitted.
+Requirements: W5, W8, W11, W14, W17, W19, R9, O1-O11 and G1-G9 each map to the tasks of their scenarios above; O10 is deferred whole (log D109), and each deferred scenario carries a dated note in its spec. Slices R1 and R2 change no behavior, so they cover no scenario; their proof is the unchanged suite and replay evals (R1.7, R2.4). Threat matrix (design §11): Git repository selection → its tests are deferred (log D109), and 15a.2 keeps the fixed argv, no shell and `--` before pathspecs; push state → 15c.1; shell and SSH → 16a.1, 16b.1; rows marked N/A are omitted.

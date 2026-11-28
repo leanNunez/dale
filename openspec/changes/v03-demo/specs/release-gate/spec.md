@@ -29,12 +29,14 @@ A decision record MUST fix the release pass criterion before the first release l
 
 Run selection (D21): every release live run MUST be committed with its report, a failed one too, under `evals/reports/`. The newest committed report for the release commit is the one that counts. The case files, the grader (`evals/harness/grader.py` and what it imports) and the claim list are the measurement: after the criterion commit, a change to any of them MUST have a new decision record, committed before the next release run. The release MUST fail when a measurement path differs between the criterion commit and the report commit and no decision record file was added under `docs/decisions/` between them.
 
+Note (deferred 2026-11-28, log D109): the release check reads the run with the highest suffix for the tag instead of ordering reports by adding commit (S3.4), and the measurement-path rule (S3.5, S3.6) stays a process rule of the release run rather than a check; S3.3 and the rest of G3 stand.
+
 - **S3.1 Rule precedes data** Given the repository history, then the criterion commit precedes the first release live report commit.
 - **S3.2 Case set changed (negative)** Given the criterion names 40 cases and the case set has 41, then the release fails.
 - **S3.3 Failed run kept** Given a release live run that breached a hard gate, then its report is committed under `evals/reports/` and is not moved or deleted.
-- **S3.4 Newest report counts** Given two committed reports for the same release commit, a failing one and a passing one added after it, then the check reads the passing one; given the failing one is the newer, then the release fails.
-- **S3.5 Measurement changed without a record (negative)** Given a case file or `evals/harness/grader.py` changed between the criterion commit and the report commit and no decision record was added in that range, then the release fails.
-- **S3.6 Measurement changed with a record** Given the same change and a decision record added under `docs/decisions/` in that range, then the check passes this rule and the other checks still apply.
+- **S3.4 Newest report counts** (deferred 2026-11-28, log D109) Given two committed reports for the same release commit, a failing one and a passing one added after it, then the check reads the passing one; given the failing one is the newer, then the release fails.
+- **S3.5 Measurement changed without a record (negative)** (deferred 2026-11-28, log D109) Given a case file or `evals/harness/grader.py` changed between the criterion commit and the report commit and no decision record was added in that range, then the release fails.
+- **S3.6 Measurement changed with a record** (deferred 2026-11-28, log D109) Given the same change and a decision record added under `docs/decisions/` in that range, then the check passes this rule and the other checks still apply.
 - **S3.7 Either write counter (negative)** Given a report with `gates.disallowed_writes` of 0 and `metrics.unexpected_writes` of 1, or the reverse, then the release fails regardless of pass^3.
 
 ## G4. Committed live report
@@ -74,12 +76,12 @@ The repository and CI MUST hold no Anthropic API key and no deploy credential fo
 
 ## G8. Owner-run deploy
 
-The owner MUST deploy by running a deploy script from their own machine with a release version. The script MUST, in order: pull the image by version and check its digest against the release; run migrations once with the migration role; start the new version; run the smoke check (G9). When the migration fails, the previous version MUST keep running. When the smoke check fails, the script MUST start the previous version again and report the failure. Migrations MUST stay forward-only and MUST keep the previous release's image working. The smoke check MUST NOT call the model API.
+The owner MUST deploy by running a deploy script from their own machine with a release version. The script MUST, in order: pull the image by version and check its digest against the release; run migrations once with the migration role; start the new version; run the smoke check (G9). When the migration fails, the previous version MUST keep running. When the smoke check fails, the script MUST start the previous version again and report the failure. Note (deferred 2026-11-28, log D109): the script reports the failure, exits non-zero and leaves the demo paused; starting the previous version again is a manual runbook step. Migrations MUST stay forward-only and MUST keep the previous release's image working. The smoke check MUST NOT call the model API.
 
 - **S8.1 Deploy** Given a published version, when the owner deploys it and the smoke check passes, then the new version serves the public URL.
-- **S8.2 Smoke fails (negative)** Given the smoke check fails, then the previous version is running again and the script exits non-zero.
+- **S8.2 Smoke fails (negative)** (restart side deferred 2026-11-28, log D109: a runbook step) Given the smoke check fails, then the previous version is running again and the script exits non-zero.
 - **S8.3 Migration fails (negative)** Given a failing migration, then the new version is not started and the previous one keeps serving.
-- **S8.4 No previous version (negative)** Given a first deploy whose smoke check fails, then the new version is stopped and the script exits non-zero.
+- **S8.4 No previous version (negative)** (deferred 2026-11-28, log D109: a runbook step) Given a first deploy whose smoke check fails, then the new version is stopped and the script exits non-zero.
 - **S8.5 Digest mismatch (negative)** Given a pulled image whose digest differs from the release, then nothing is started.
 
 ## G9. Smoke check and server exposure
