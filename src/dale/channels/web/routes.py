@@ -14,7 +14,7 @@ and the reply of each request the registry lent, inside `using` (O9; log D102).
 """
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from contextlib import suppress
 from uuid import UUID
 
@@ -25,7 +25,6 @@ from dale.brain.application.model_port import Usage
 from dale.channels.web.contract import (
     CancelProposal,
     PressDale,
-    ResponseEnvelope,
     SendMessage,
     StartConversation,
 )
@@ -36,28 +35,19 @@ from dale.channels.web.conversations import (
     WebConversation,
 )
 from dale.channels.web.demo import VISITOR_KEY, Notice, TranscriptSink, Visitor
-from dale.channels.web.errors import WebErrorCode, status_for
-from dale.channels.web.guard import error_envelope
+from dale.channels.web.errors import WebErrorCode
 from dale.channels.web.request_log import note
+from dale.channels.web.responses import (
+    empty_envelope,
+    envelope_response,
+    error_envelope,
+    error_response,
+)
 from dale.shared.customer_input import CustomerText
-from dale.shared.errors import ErrorCode
 
 CONVERSATION = "/v1/conversations/{conversation_id}"
 REFUSED = (WebErrorCode.RATE_LIMITED, WebErrorCode.DEMO_BUSY, WebErrorCode.CONVERSATION_BUSY)
 log = logging.getLogger(__name__)
-
-
-def envelope_response(
-    envelope: ResponseEnvelope, status: int, headers: Mapping[str, str] | None = None
-) -> Response:
-    body = envelope.model_dump_json()
-    return Response(body, status_code=status, media_type="application/json", headers=headers)
-
-
-def error_response(
-    code: WebErrorCode | ErrorCode, headers: Mapping[str, str] | None = None
-) -> Response:
-    return envelope_response(error_envelope(code), status_for(code), headers)
 
 
 def add_routes(
@@ -82,10 +72,7 @@ def add_routes(
         if demo is not None and visitor is not None:  # the version the create was checked for
             made, hashed, version = talk, visitor.session_hash, demo.version
             _write(sink, lambda s: s.opened(made.id, made.brain_conversation_id, hashed, version))
-        new = ResponseEnvelope(
-            conversation_id=talk.id, seq=0, events=(), pending_proposal_id=None, error=None
-        )
-        return envelope_response(new, 201)
+        return envelope_response(empty_envelope(talk.id), 201)
 
     if demo is None:
         api.post("/v1/conversations")(create)

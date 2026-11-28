@@ -8,7 +8,8 @@ are logged, and the routes add the usage of the reply's model calls, which `cost
 text, address, user agent or other header is read. An exception that escapes the app (the
 server error handler re-raises it once it has answered) ends here, logged by its type only,
 so the server never logs its text, which may quote the customer's. One that escapes before the
-response started is answered here with the guard's 500 `internal_error`. Local mode has no layer.
+response started is answered here with the standard 500 `internal_error` (`responses.py`). Local
+mode has no layer.
 """
 
 import json
@@ -20,13 +21,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass, fields
 from typing import Any, Final
 
-from starlette._utils import get_route_path
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from dale.brain.application.model_port import Usage
 from dale.channels.web.demo import Visitor
 from dale.channels.web.errors import WebErrorCode
-from dale.channels.web.guard import _reject, _secured
+from dale.channels.web.paths import route_path
+from dale.channels.web.responses import reject, secured
 
 ACTIONS: Final = {"messages": "message", "confirm": "confirm", "cancel": "cancel"}
 TOKENS: Final = tuple(f.name for f in fields(Usage))
@@ -72,7 +73,7 @@ class RequestLog:
         self.app, self._cost, self._monotonic = app, cost, monotonic
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        path = get_route_path(scope) if scope["type"] == "http" else ""
+        path = route_path(scope) if scope["type"] == "http" else ""
         if not (path == "/v1" or path.startswith("/v1/")):
             await self.app(scope, receive, send)
             return
@@ -92,7 +93,7 @@ class RequestLog:
             log.error("request ended with %s", type(error).__name__)
             if not status[0]:
                 with suppress(Exception):  # the client may have gone
-                    await _reject(WebErrorCode.INTERNAL_ERROR, _secured(scope["path"], sending))
+                    await reject(WebErrorCode.INTERNAL_ERROR, secured(scope, sending))
         finally:
             _NOTES.reset(token)
         elapsed = round((self._monotonic() - started) * 1000)

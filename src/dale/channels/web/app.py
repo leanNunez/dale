@@ -30,13 +30,13 @@ from dale.channels.web.contract import (
     COMPONENTS,
     ContractInfo,
     DemoInfo,
-    ResponseEnvelope,
 )
 from dale.channels.web.conversations import ConversationRegistry
 from dale.channels.web.demo import Notice, TranscriptSink
 from dale.channels.web.errors import WebErrorCode
 from dale.channels.web.guard import AllowList, RequestGuard
-from dale.channels.web.routes import add_routes, envelope_response, error_response
+from dale.channels.web.responses import empty_envelope, envelope_response, error_response
+from dale.channels.web.routes import add_routes
 from dale.channels.web.session import SessionLayer
 from dale.shared.errors import ErrorCode
 
@@ -111,10 +111,7 @@ def build_api(
             up = False
         if not up:
             return error_response(ErrorCode.RULES_UNAVAILABLE)
-        empty = ResponseEnvelope(
-            conversation_id=None, seq=0, events=(), pending_proposal_id=None, error=None
-        )
-        return envelope_response(empty, 200)
+        return envelope_response(empty_envelope(), 200)
 
     add_routes(api, registry, demo, transcripts)
     # The mount is the last thing done here: it matches every path, so every route, those of

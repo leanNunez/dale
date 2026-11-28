@@ -29,25 +29,14 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Final, Self
 
-from starlette.datastructures import Headers, MutableHeaders
+from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from dale.channels.web.client import STATE_KEY, client_ip
-from dale.channels.web.contract import ErrorBody, ResponseEnvelope
-from dale.channels.web.errors import WebErrorCode, message_for, status_for
-from dale.shared.errors import ErrorCode
+from dale.channels.web.errors import WebErrorCode
+from dale.channels.web.responses import reject, secured
 
 MAX_BODY: Final = 16 * 1024
-CSP: Final = (
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-    "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
-    "form-action 'self'"
-)
-SECURITY_HEADERS: Final = {
-    "content-security-policy": CSP,
-    "x-content-type-options": "nosniff",
-    "referrer-policy": "no-referrer",
-}
 SAFE_METHODS: Final = frozenset({"GET", "HEAD"})
 DIGITS = re.compile(r"[0-9]+")
 log = logging.getLogger(__name__)
@@ -70,18 +59,6 @@ class AllowList:
         )
 
 
-def error_envelope(code: WebErrorCode | ErrorCode) -> ResponseEnvelope:
-    """The envelope of a response that carries only an error: the code and its catalog text."""
-    error = ErrorBody(code=code, message=message_for(code))
-    return ResponseEnvelope(
-        conversation_id=None, seq=0, events=(), pending_proposal_id=None, error=error
-    )
-
-
-def is_api(path: str) -> bool:
-    return path in ("/v1", "/health") or path.startswith(("/v1/", "/health/"))
-
-
 class RequestGuard:
     def __init__(
         self, app: ASGIApp, allow: AllowList, max_body: int = MAX_BODY, *, demo: bool = False
@@ -96,7 +73,7 @@ class RequestGuard:
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close", "code": 1008})
             return
-        secured = _secured(scope["path"], send)
+        guarded = secured(scope, send)
         headers = Headers(scope=scope)
         rejected = self._check(scope["method"], headers)
         if rejected is None and self.demo:
@@ -109,9 +86,9 @@ class RequestGuard:
         body = rejected or await _read(receive, self.max_body)
         if isinstance(body, WebErrorCode):
             log.info("request rejected: %s", body.value)
-            await _reject(body, secured)
+            await reject(body, guarded)
         elif body is not None:  # None: the client left while sending
-            await self.app(scope, _replay(body, receive), secured)
+            await self.app(scope, _replay(body, receive), guarded)
 
     def _check(self, method: str, headers: Headers) -> WebErrorCode | None:
         hosts = headers.getlist("host")
@@ -171,24 +148,3 @@ def _replay(body: bytes, receive: Receive) -> Receive:
         return {"type": "http.request", "body": body, "more_body": False}
 
     return replay
-
-
-def _secured(path: str, send: Send) -> Send:
-    async def secured(message: Message) -> None:
-        if message["type"] == "http.response.start":
-            headers = MutableHeaders(scope=message)
-            for name, value in SECURITY_HEADERS.items():
-                headers[name] = value
-            if is_api(path):
-                headers["cache-control"] = "no-store"
-        await send(message)
-
-    return secured
-
-
-async def _reject(code: WebErrorCode, send: Send) -> None:
-    body = error_envelope(code).model_dump_json().encode()
-    headers = [(b"content-type", b"application/json"), (b"connection", b"close")]
-    headers.append((b"content-length", str(len(body)).encode()))
-    await send({"type": "http.response.start", "status": status_for(code), "headers": headers})
-    await send({"type": "http.response.body", "body": body})
