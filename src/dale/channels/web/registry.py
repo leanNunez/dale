@@ -1,4 +1,4 @@
-"""The demo registry (W17, O2, O3, O11; DD43; design §4; log D66, D72, D77-D89): many live
+"""The demo registry (W17, O2, O3, O11; DD43; design §4; log D66, D72, D77-D91): many live
 conversations, each owned by the session that created it, behind the `ConversationRegistry`
 port.
 
@@ -26,6 +26,12 @@ port.
   counts after step 5, so a foreign probe still learns nothing; a create then checks the cap,
   reserves its slot and asks `count_create` last, releasing the slot when it refuses. A policy
   that raises is `demo_paused` (fail closed).
+- **Turns** (design §4 steps 7 and 8 of a turn; log D78, D91). Each demo conversation gets an
+  `admit` hook (`_Turns`) that its turns enter under the conversation lock: the turn limit
+  (`conversation_turns`), one of `concurrent_turns` slots shared by the registry, taken without
+  waiting, then `count_turn` for the visitor making the request, which `using` hands to the hook
+  (`_REQUESTER`), not the one that created the conversation (O3 S3.3; log D91). Presses have no
+  hook.
 - **Tombstones.** `end_all` (the nightly reset, O11) turns every live conversation into a
   tombstone that answers `demo_reset` to its owner and `conversation_not_found` to anyone else
   (log D81). The newest `TOMBSTONES` are kept until restart; the oldest goes first.
@@ -45,7 +51,9 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from hmac import compare_digest
 from typing import Final
 from uuid import UUID, uuid4
@@ -63,7 +71,12 @@ from dale.channels.web.errors import WebErrorCode
 LIVE: Final = 10  # live conversations (W17 default)
 IDLE_TTL: Final = 30 * 60.0  # seconds with no request of the owner (W17 default)
 TOMBSTONES: Final = 10_000  # ids ended by a reset that still answer `demo_reset` (design §4)
+CONCURRENT_TURNS: Final = 4  # turns running at once in the host (O3 default)
+CONVERSATION_TURNS: Final = 20  # customer turns per conversation (O3 default)
 log = logging.getLogger(__name__)
+# The visitor of the request `using` has admitted on this thread: `_Turns` counts its address,
+# not the creator's (log D91). A thread, or a task, that runs a request has its own value.
+_REQUESTER: ContextVar[Visitor | None] = ContextVar("demo_requester", default=None)
 
 
 @dataclass(slots=True)
@@ -85,9 +98,12 @@ class DemoRegistry:
         tombstones: int = TOMBSTONES,
         ids: Callable[[], UUID] = uuid4,
         press_wait: float = PRESS_WAIT,
+        concurrent_turns: int = CONCURRENT_TURNS,
+        conversation_turns: int = CONVERSATION_TURNS,
     ) -> None:
         self._backend, self._clock, self._ids, self._wait = backend, clock, ids, press_wait
-        self._policy = policy
+        self._policy, self._turn_limit = policy, conversation_turns
+        self._slots = threading.BoundedSemaphore(concurrent_turns)  # turns running, registry-wide
         self._cap, self._ttl, self._keep = live, idle_ttl, tombstones
         self._mutex = threading.Condition(threading.Lock())
         self._live: dict[UUID, _Entry] = {}
@@ -115,7 +131,10 @@ class DemoRegistry:
         try:
             refused = self._ask(lambda: self._policy.count_create(visitor))  # 8, mutex free
             if refused is None:  # 9
-                conversation = WebConversation(self._ids(), self._backend(), PressLocks(self._wait))
+                turns = _Turns(self._turn_limit, self._slots, self._count_turn)
+                conversation = WebConversation(
+                    self._ids(), self._backend(), PressLocks(self._wait), turns.admit
+                )
         except BaseException:
             self._release()
             raise
@@ -142,9 +161,11 @@ class DemoRegistry:
         if not isinstance(found, _Entry):
             yield found
             return
+        requester = _REQUESTER.set(visitor)  # `found` exists, so `visitor` is not None
         try:
             yield found.conversation  # the mutex is free while the request runs
         finally:
+            _REQUESTER.reset(requester)
             with self._mutex:
                 found.in_flight -= 1  # uncount first: a raising clock must not leave it counted
                 self._requests -= 1
@@ -221,6 +242,9 @@ class DemoRegistry:
             log.warning("demo policy check failed: %s", type(error).__name__)
             return WebErrorCode.DEMO_PAUSED
 
+    def _count_turn(self, visitor: Visitor) -> WebErrorCode | None:
+        return self._ask(partial(self._policy.count_turn, visitor))
+
     def _release(self) -> None:
         """Frees a reserved slot that will not commit, waking a `wait_idle`."""
         with self._mutex:
@@ -238,3 +262,45 @@ class DemoRegistry:
     @staticmethod
     def _owns(owner: bytes, visitor: Visitor) -> bool:
         return compare_digest(owner, visitor.session_hash)
+
+
+class _Turns:
+    """The `admit` hook of one demo conversation (design §4 steps 7 and 8 of a turn; log D78,
+    D91). `WebConversation.turn` enters it under the conversation lock, so its count needs no
+    other lock, and before the backend. In order: the conversation's turn limit
+    (`rate_limited`), a turn slot of the registry taken without waiting (`demo_busy`), then the
+    policy's turn counter for the visitor making the request, read from `_REQUESTER` so the
+    day's IP count follows the address that turns, whoever created the conversation (O3 S3.3;
+    `rate_limited`, or `demo_paused` when it raises); only then does the count grow. A turn with
+    no requester cannot come through the routes and is `demo_paused`, fail closed. The slot is
+    released in `finally`, whatever the turn does."""
+
+    def __init__(
+        self,
+        limit: int,
+        slots: threading.BoundedSemaphore,
+        count: Callable[[Visitor], WebErrorCode | None],
+    ) -> None:
+        self._limit, self._slots, self._count, self.taken = limit, slots, count, 0
+
+    @contextmanager
+    def admit(self) -> Iterator[Code | None]:
+        if self.taken >= self._limit:
+            yield WebErrorCode.RATE_LIMITED
+            return
+        if not self._slots.acquire(blocking=False):
+            yield WebErrorCode.DEMO_BUSY
+            return
+        try:
+            requester = _REQUESTER.get()
+            refused: Code | None = None
+            if requester is None:
+                log.warning("demo turn refused: no requester")
+                refused = WebErrorCode.DEMO_PAUSED
+            else:
+                refused = self._count(requester)
+            if refused is None:
+                self.taken += 1
+            yield refused
+        finally:
+            self._slots.release()

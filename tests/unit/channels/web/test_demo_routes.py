@@ -9,23 +9,27 @@ import pytest
 from starlette.testclient import TestClient
 
 from dale.channels.web.app import create_app
-from dale.channels.web.conversations import WebConversation
+from dale.channels.web.conversations import InMemoryRegistry, Reply, WebConversation
 from dale.channels.web.demo import NOTICE, Visitor
 from dale.channels.web.errors import WebErrorCode, message_for
 from dale.channels.web.guard import AllowList
 from dale.channels.web.registry import DemoRegistry
 from dale.channels.web.session import COOKIE, session_hash
+from dale.shared.customer_input import CustomerText, Key, KeyPress
 from tests.unit.channels.web.test_conversations import (
     BODY,
     DONE,
+    HELLO,
     KEY,
     PEER,
+    PID,
     SENT,
     SITE,
     SUMMARY,
     TOKEN,
     WAIT,
     FakeBackend,
+    Running,
     said,
 )
 from tests.unit.channels.web.test_demo_drain import Waiter
@@ -41,6 +45,7 @@ from tests.unit.channels.web.test_demo_registry import (
     lent,
     on_thread,
     reset,
+    visitor,
 )
 
 PAUSED, LIMITED = WebErrorCode.DEMO_PAUSED, WebErrorCode.RATE_LIMITED
@@ -227,3 +232,193 @@ def test_another_sessions_turn_and_press_are_not_found() -> None:  # S2.2
         response = client.post(url, headers=OTHER, json=BODY[action])
         assert answer(response) == (404, "conversation_not_found")
     assert backend.said == [] and backend.pressed == []
+
+
+# The turn `admit` hook (design §4 steps 7 and 8 of a turn; log D78, D82, D91), on slice 9d2.
+
+
+class Escaped(BaseException):
+    """A failure the channel's `step` does not catch, so it leaves `turn` through the hook."""
+
+
+def turns(
+    policy: Policy, held: int = 0, concurrent: int = 4, limit: int = 20
+) -> tuple[list[FakeBackend], DemoRegistry]:
+    """A registry whose backends script 25 turns and a confirm; the first `held` hold each call
+    until released."""
+    made: list[FakeBackend] = []
+
+    def build() -> FakeBackend:
+        made.append(FakeBackend([said([SUMMARY])] * 25, [DONE]))
+        made[-1].hold = len(made) <= held
+        return made[-1]
+
+    return made, DemoRegistry(build, policy, concurrent_turns=concurrent, conversation_turns=limit)
+
+
+def turned(registry: DemoRegistry, talk: WebConversation, who: Visitor) -> Reply:
+    with registry.using(talk.id, who) as found:
+        assert found is talk
+        return talk.turn(CustomerText("quiero yerba"))
+
+
+def held(registry: DemoRegistry, talk: WebConversation, who: Visitor, b: FakeBackend) -> Running:
+    """A turn running on its own thread, held in its backend until `b.release` is set."""
+    request = Running(lambda: turned(registry, talk, who))
+    assert b.entered.wait(WAIT)
+    return request
+
+
+def refused(reply: Reply) -> tuple[int, str | None]:
+    error = reply.envelope.error
+    assert reply.envelope.events == ()  # a refusal shows nothing
+    return reply.status, None if error is None else error.code
+
+
+def test_a_21st_customer_turn_is_rate_limited_and_the_model_is_not_called() -> None:  # S3.2
+    policy = Policy()
+    made, registry = turns(policy)
+    talk = created(registry, A)
+    assert [turned(registry, talk, A).status for _ in range(20)] == [200] * 20
+    policy.log.clear()
+    assert refused(turned(registry, talk, A)) == (429, "rate_limited")  # never turn_failed
+    assert len(made[0].said) == 20 and "count_turn" not in policy.log  # step 7 before 8
+
+
+class IpTurns(Policy):
+    """A counter of the day's turns by client address, as the adapter of slice 10 will keep."""
+
+    def __init__(self, limit: int) -> None:
+        super().__init__()
+        self.limit, self.by_ip = limit, dict[str, int]()
+
+    def count_turn(self, visitor: Visitor) -> WebErrorCode | None:
+        super().count_turn(visitor)
+        seen = self.by_ip.get(visitor.client_ip, 0)
+        if seen >= self.limit:
+            return LIMITED
+        self.by_ip[visitor.client_ip] = seen + 1
+        return None
+
+
+def test_the_turn_counter_keys_the_requesting_address_across_sessions() -> None:  # O3 S3.3, D91
+    policy = IpTurns(limit=4)
+    _, registry = turns(policy)
+    creators = ["198.51.100.1", "198.51.100.2", "198.51.100.3"]
+    people = [visitor(n, ip) for n, ip in enumerate(creators, start=1)]
+    talks = [created(registry, who) for who in people]
+    turner = [Visitor(who.session_hash, "203.0.113.7") for who in people]  # all turn from here
+    codes = [
+        "ok" if r.envelope.error is None else refused(r)[1]
+        for t, w in zip(talks, turner, strict=True)
+        for r in [turned(registry, t, w), turned(registry, t, w)]
+    ]
+    assert codes == ["ok"] * 4 + ["rate_limited"] * 2  # the 5th turn of the address, any session
+    assert {v.client_ip for v in policy.turned} == {"203.0.113.7"}
+    assert policy.by_ip == {"203.0.113.7": 4}  # no turn counted against a creator's address
+
+
+def test_an_owner_turning_from_a_new_address_counts_against_the_new_address() -> None:  # D91
+    policy = IpTurns(limit=1)
+    _, registry = turns(policy)
+    talk = created(registry, A)
+    moved = Visitor(A.session_hash, "198.51.100.1")  # the same session from another address
+    assert turned(registry, talk, A).status == 200
+    assert turned(registry, talk, moved).status == 200  # a fresh address, a fresh count
+    assert refused(turned(registry, talk, moved)) == (429, "rate_limited")
+    assert policy.by_ip == {A.client_ip: 1, "198.51.100.1": 1}
+
+
+def test_a_turn_with_no_requester_is_paused_and_counts_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:  # fail closed (log D89, D91): cannot happen through the routes
+    policy = Policy()
+    made, registry = turns(policy)
+    talk = created(registry, A)
+    reply = talk.turn(CustomerText("quiero yerba"))  # outside `using`
+    assert refused(reply) == (503, "demo_paused") and made[0].said == []
+    assert policy.turned == [] and "no requester" in caplog.text
+
+
+def test_a_fifth_concurrent_turn_is_busy_and_a_freed_slot_admits_again() -> None:  # S3.4
+    policy = Policy()
+    made, registry = turns(policy, held=4)
+    people = [visitor(n) for n in range(5)]
+    talks = [created(registry, who) for who in people]
+    running = [held(registry, t, w, b) for t, w, b in zip(talks, people, made[:4], strict=False)]
+    policy.log.clear()
+    late = on_thread(lambda: turned(registry, talks[4], people[4]))  # never waits for a slot
+    assert refused(late) == (503, "demo_busy") and made[4].said == []
+    assert "count_turn" not in policy.log
+    for backend in made[:4]:
+        backend.release.set()
+    assert [request.done().status for request in running] == [200] * 4
+    assert turned(registry, talks[4], people[4]).status == 200
+
+
+def test_a_locked_conversation_is_busy_and_takes_nothing_also_at_its_limit() -> None:
+    policy = Policy()
+    made, registry = turns(policy, held=1, concurrent=2, limit=2)
+    talk, other = created(registry, A), created(registry, B)
+    for _ in range(2):  # the second running turn is the last one the limit allows
+        made[0].entered.clear()
+        made[0].release.clear()
+        first = held(registry, talk, A, made[0])  # it holds the lock and one slot
+        assert refused(turned(registry, talk, A)) == (409, "conversation_busy")  # never 429
+        assert turned(registry, other, B).status == 200  # the busy turn took no slot
+        made[0].release.set()
+        assert first.done().status == 200
+    assert policy.turned == [A, B, A, B]  # the busy turns reached no counter
+    assert refused(turned(registry, talk, A)) == (429, "rate_limited")
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"), [(LIMITED, (429, "rate_limited")), (OSError(), (503, "demo_paused"))]
+)
+def test_a_counter_refusal_is_the_answer_frees_the_slot_and_keeps_the_count(
+    answer: WebErrorCode | Exception, expected: tuple[int, str]
+) -> None:  # step 8 of a turn (DD37, O3 S3.5)
+    policy = Policy()
+    made, registry = turns(policy, concurrent=1, limit=1)
+    talk = created(registry, A)
+    policy.turns = answer
+    assert refused(turned(registry, talk, A)) == expected and made[0].said == []
+    policy.turns = None
+    assert turned(registry, talk, A).status == 200  # the one slot is free, the count still 0
+    assert refused(turned(registry, talk, A)) == (429, "rate_limited")
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("down"), Escaped()])
+def test_the_turn_slot_is_released_when_the_backend_raises(failure: BaseException) -> None:
+    policy = Policy()
+    made, registry = turns(policy, concurrent=1)
+    talk = created(registry, A)
+    made[0].turns[0] = failure
+    if isinstance(failure, Escaped):
+        with pytest.raises(Escaped):
+            turned(registry, talk, A)
+    else:
+        assert refused(turned(registry, talk, A)) == (500, "turn_failed")
+    assert turned(registry, talk, A).status == 200  # the one slot is free again
+
+
+def test_a_press_has_no_hook() -> None:  # O5: steps 7 and 8 are the turn's
+    policy = Policy()
+    made, registry = turns(policy, held=1, concurrent=1, limit=1)
+    other, talk = created(registry, B), created(registry, A)
+    assert turned(registry, talk, A).status == 200  # PID pending, and the turn limit reached
+    running = held(registry, other, B, made[0])  # the one turn slot is taken
+    policy.log.clear()
+    with registry.using(talk.id, A) as found:
+        assert isinstance(found, WebConversation)
+        press = found.press(PID)
+    assert press.status == 200 and made[1].pressed == [KeyPress(Key.DALE, PID)]
+    assert policy.log == ["admit"]  # step 6 only
+    made[0].release.set()
+    assert running.done().status == 200
+
+
+def test_a_local_conversation_has_no_hook() -> None:  # log D78: local mode is unchanged
+    backend = FakeBackend([said([HELLO])] * 21)
+    talk = InMemoryRegistry(lambda: backend).create()
+    assert [talk.turn(CustomerText("hola")).status for _ in range(21)] == [200] * 21

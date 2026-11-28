@@ -36,7 +36,7 @@ class Visitor:
 
 class DemoPolicy(Protocol):
     """The demo checks that read state outside the registry (design §4; log D78, D88): step 6
-    and the daily counters of step 8, which slice 9e and slice 10 back with the database.
+    and the daily counters of step 8, which slices 9e and 10 back with the database.
     `DemoRegistry` calls them with its mutex free. Each answers `None` to let the request on, or
     the code refusing it; a raise is a state that cannot be read, which the registry answers
     with `demo_paused` (fail closed, O3, O5; log D89)."""
@@ -49,4 +49,10 @@ class DemoPolicy(Protocol):
     def count_create(self, visitor: Visitor) -> WebErrorCode | None:
         """Step 8 of a create, last before the build: the session and the IP conversations of
         the day, in one transaction, so a refusal consumes neither (DD37)."""
+        ...
+
+    def count_turn(self, visitor: Visitor) -> WebErrorCode | None:
+        """Step 8 of a turn, last before the backend: the IP turns of the day (DD37). `visitor`
+        is the one making the request, not the one that created the conversation (O3 S3.3;
+        log D91)."""
         ...
