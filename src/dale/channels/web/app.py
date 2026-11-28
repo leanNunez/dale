@@ -39,6 +39,7 @@ from dale.channels.web.responses import empty_envelope, envelope_response, error
 from dale.channels.web.routes import add_routes
 from dale.channels.web.session import SessionLayer
 from dale.shared.errors import ErrorCode
+from dale.shared.failure_log import fail_closed
 
 log = logging.getLogger(__name__)
 type Ready = Callable[[], bool]  # can the rules be read? (`SELECT 1` on the app database)
@@ -107,7 +108,8 @@ def build_api(
         try:
             up = ready()
         except Exception as error:
-            log.warning("health probe failed: %s", type(error).__name__)
+            # the probe reaches the database: an error may quote its URL, so the class only
+            fail_closed(log, "health probe failed", error, level=logging.WARNING, class_only=True)
             up = False
         if not up:
             return error_response(ErrorCode.RULES_UNAVAILABLE)

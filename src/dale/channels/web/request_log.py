@@ -28,6 +28,7 @@ from dale.channels.web.demo import Visitor
 from dale.channels.web.errors import WebErrorCode
 from dale.channels.web.paths import route_path
 from dale.channels.web.responses import reject, secured
+from dale.shared.failure_log import fail_closed
 
 ACTIONS: Final = {"messages": "message", "confirm": "confirm", "cancel": "cancel"}
 TOKENS: Final = tuple(f.name for f in fields(Usage))
@@ -90,7 +91,8 @@ class RequestLog:
         try:
             await self.app(scope, receive, sending)
         except Exception as error:  # answered already by the server error handler, or not yet
-            log.error("request ended with %s", type(error).__name__)
+            # class only: the error's text may be the customer's
+            fail_closed(log, "request ended", error, class_only=True)
             if not status[0]:
                 with suppress(Exception):  # the client may have gone
                     await reject(WebErrorCode.INTERNAL_ERROR, secured(scope, sending))

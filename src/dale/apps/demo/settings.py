@@ -2,7 +2,6 @@
 missing or invalid value stops the host (exit 2); a message names the variable, never a value.
 The secret stays out of `repr`."""
 
-import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -11,6 +10,7 @@ from decimal import Decimal, DecimalException
 
 from dale.apps import verifier_runner
 from dale.apps.compose import SESSION_TIMEOUTS
+from dale.apps.env import finite_number, text, whole_number
 
 P = "DALE_DEMO_"
 SECRET, TEMPLATE, CONTACT = f"{P}SESSION_SECRET", f"{P}TEMPLATE_CUSTOMER", f"{P}PRIVACY_CONTACT"
@@ -27,7 +27,6 @@ COUNTS = {  # field: (variable, default, maximum), each a whole number from 1
     "retention_days": (f"{P}RETENTION_DAYS", 30, MAX_RETENTION),
 }
 DEFAULT_CAP, DEFAULT_RESET_AT, DEFAULT_DRAIN = "0.50", "04:00", "240"  # log D6, D11, D23
-MAX_RAW = 20  # characters: a longer value is refused before any conversion
 MIN_SECRET = 32  # characters
 STATEMENT_ROUND = SESSION_TIMEOUTS["statement_timeout"] / 1000  # seconds
 DRAIN_MARGIN = 30.0
@@ -83,25 +82,14 @@ def parse(env: Mapping[str, str], *, turn_seconds: float, press_wait: float) -> 
     )
 
 
-def _raw(env: Mapping[str, str], variable: str, default: str) -> str | None:
-    """The value if it is short and ASCII (no other script's digits), or None."""
-    raw = env.get(variable) or default
-    return raw if raw.isascii() and len(raw) <= MAX_RAW else None
-
-
 def _count(env: Mapping[str, str], variable: str, default: int, maximum: int) -> int:
-    raw = _raw(env, variable, str(default))
-    if not (raw and raw.isdigit() and 0 < int(raw) <= maximum):
+    if (count := whole_number(env, variable, default, maximum)) is None:
         raise DemoSettingsError(f"{variable} must be a whole number from 1 to {maximum}")
-    return int(raw)
+    return count
 
 
 def _number(env: Mapping[str, str], variable: str, default: str) -> float:
-    try:
-        value = float(_raw(env, variable, default) or "nan")
-    except ValueError:
-        value = math.nan
-    if not math.isfinite(value):
+    if (value := finite_number(text(env, variable, default))) is None:
         raise DemoSettingsError(f"{variable} must be a number of seconds")
     return value
 
@@ -109,7 +97,7 @@ def _number(env: Mapping[str, str], variable: str, default: str) -> float:
 def daily_cap(env: Mapping[str, str]) -> int:
     """US dollars to whole micro-USD: above 0, at most the bound, no finer than a micro-dollar."""
     try:
-        dollars = Decimal(_raw(env, CAP, DEFAULT_CAP) or "NaN")
+        dollars = Decimal(text(env, CAP, DEFAULT_CAP) or "NaN")
         if dollars.is_finite() and 0 < dollars <= MAX_CAP and (micros := dollars * 10**6) % 1 == 0:
             return int(micros)
     except DecimalException:  # an overflow or a signalling NaN too, never a traceback

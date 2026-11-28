@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from dale.apps.demo import tables as t
 from dale.apps.demo.control import ControlState, state_of
 from dale.apps.demo.counters import IP_TURNS
-from dale.apps.demo.ledger import DAY_ZONE, spend_day_of
+from dale.apps.demo.day import BUSINESS_ZONE, day_of
 from dale.shared.clock import Clock
 
 STALE = timedelta(minutes=2)
@@ -38,7 +38,7 @@ def usd(micros: int) -> str:
 
 def report(engine: sa.Engine, clock: Clock, cap: int | None) -> list[Field]:
     now = clock.now()
-    today = spend_day_of(now)
+    today = day_of(now)
     c, r, h, e = t.control.c, t.spend_request.c, t.host_status.c, t.transcript_event.c
 
     def spent(since: date, of: str = "") -> Reader:
@@ -50,7 +50,7 @@ def report(engine: sa.Engine, clock: Clock, cap: int | None) -> list[Field]:
         parts = []
         for name, held in (
             ("open", r.settled_at.is_(None)),
-            ("unknown usage", r.outcome == "unknown"),
+            ("unknown usage", r.outcome == t.SpendOutcome.UNKNOWN),
         ):
             money = sa.func.coalesce(sa.func.sum(r.reserved_micros).filter(held), 0)
             query = sa.select(sa.func.count().filter(held), money).where(r.day == today)
@@ -98,7 +98,7 @@ def report(engine: sa.Engine, clock: Clock, cap: int | None) -> list[Field]:
             ", ".join(f"{kind} {n}" for kind, n in conn.execute(query.order_by(k.kind))) or "none"
         )
 
-    midnight = datetime.combine(today, time(), DAY_ZONE)
+    midnight = datetime.combine(today, time(), BUSINESS_ZONE)
     readers: dict[str, Reader] = {
         "control": lambda conn: describe(state_of(conn.execute(_CONTROL).one_or_none())),
         "spend today": spent(today, "" if cap is None else f" of {usd(cap)}"),

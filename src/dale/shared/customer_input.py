@@ -6,6 +6,8 @@ from enum import StrEnum
 
 from dale.shared.ids import ProposalId
 
+MAX_CUSTOMER_TEXT = 2000  # characters of one typed message: the web contract and the spend bound
+
 
 class Key(StrEnum):
     DALE = "dale"

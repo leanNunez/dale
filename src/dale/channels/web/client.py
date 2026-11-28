@@ -7,7 +7,7 @@ element of the last field is Caddy's own peer; anything before it is never read 
 Only a peer at `127.0.0.1` or `::1` is the proxy; for any other peer the peer is the address and
 the header is ignored. A value is an address only when `ipaddress` parses it whole: no port,
 brackets or zone. The result is in canonical form, an IPv4-mapped address as IPv4, so one address
-has one spelling; the limits key an IPv6 address by its /64 (slice 10, log D70). The guard puts
+has one spelling; the limits key an IPv6 address by its /64 (log D70). The guard puts
 it in the request scope's state under `STATE_KEY`, and nothing else reads it; it is never logged
 or stored in clear.
 """

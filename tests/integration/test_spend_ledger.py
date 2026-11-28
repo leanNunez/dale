@@ -13,12 +13,12 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import Engine, create_engine
 
+from dale.apps.demo.day import day_of
 from dale.apps.demo.ledger import (
     SqlSpendLedger,
     cost_micros,
     reference_request,
     reserve_micros,
-    spend_day_of,
 )
 from dale.apps.demo.prices import PRICES
 from dale.apps.demo.tables import spend_day, spend_request
@@ -202,7 +202,7 @@ def test_unknown_usage_is_charged_at_the_reservation(db: Engine) -> None:  # S4.
 def test_a_new_day_starts_at_buenos_aires_midnight(db: Engine) -> None:  # S4.7
     clock = Frozen(MIDNIGHT - timedelta(seconds=1))
     ledger = gate(db, ONE + ONE // 2, clock)
-    assert spend_day_of(clock.now()) == EVE
+    assert day_of(clock.now()) == EVE
     late = ledger.admit(SETTINGS, REQUEST)
     assert late is not None and ledger.admit(SETTINGS, REQUEST) is None  # yesterday is full
     clock.at = MIDNIGHT

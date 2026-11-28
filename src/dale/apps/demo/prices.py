@@ -12,10 +12,6 @@ from types import MappingProxyType
 from typing import Final
 
 
-class NoPriceError(LookupError):
-    """The model has no entry: a demo host refuses to start (S4.8)."""
-
-
 @dataclass(frozen=True, slots=True)
 class Tier:
     """US dollars per MTok, which is micro-USD per token."""
@@ -57,10 +53,3 @@ PRICES: Final[Mapping[str, ModelPrices]] = MappingProxyType(
         ),
     }
 )
-
-
-def prices_for(model: str) -> ModelPrices:
-    try:
-        return PRICES[model]
-    except KeyError:
-        raise NoPriceError(f"no runtime price entry for {model}") from None

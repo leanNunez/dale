@@ -4,7 +4,7 @@ visitor, the policy port and the transcript sink.
 `NOTICE.version` names the banner and privacy wording the visitor accepts; a wording change bumps
 it and regenerates `contracts/v1/notice.json` (the schema generator writes it from this
 constant). `NOTICE.retention_days` is the retention that wording states: the host refuses to
-start when its setting differs (slice 9e).
+start when its setting differs.
 """
 
 from collections.abc import Sequence

@@ -7,7 +7,6 @@ brain's tables, the only thing that differs between them.
 harness passes none, so its turns run as recorded. `app_engine` is the engine both hosts use:
 every statement of a turn is bounded well under the deadline (DD30, S9.10)."""
 
-import math
 from collections.abc import Callable, Mapping, Sequence
 from typing import Literal
 from uuid import uuid4
@@ -15,6 +14,7 @@ from uuid import uuid4
 import sqlalchemy as sa
 
 from dale.apps import verifier_runner
+from dale.apps.env import finite_number
 from dale.apps.verifier_runner import VerifierVerdict, request_json, run_verifier
 from dale.brain.application.confirm_proposal import ConfirmProposal
 from dale.brain.application.model_port import ModelPort
@@ -29,7 +29,7 @@ from dale.erp_sim.infrastructure.facade import SqlErpFacade
 from dale.erp_sim.public import ErpFacade, SessionCustomer
 from dale.shared.clock import Clock
 from dale.shared.customer_input import CustomerText, KeyPress
-from dale.shared.errors import Failure, Ok, Result
+from dale.shared.errors import ErrorCode, Failure, Ok, Result, message_for
 from dale.shared.ids import ConversationId, IdGenerator, Uuid4Generator
 from dale.shared.shown_events import ShownEvent
 
@@ -63,12 +63,8 @@ class TurnDeadlineError(ValueError):
 def turn_deadline(env: Mapping[str, str]) -> float:
     """Seconds per turn. A deadline at or below the verifier's own timeout could cut a turn
     while its verifier still runs, so it is refused (S9.11); the message names no value."""
-    raw = env.get(DEADLINE_VARIABLE) or str(DEFAULT_TURN_SECONDS)
-    try:
-        seconds = float(raw)
-    except ValueError:
-        seconds = math.nan
-    if not (math.isfinite(seconds) and seconds > verifier_runner.TIMEOUT_SECONDS):
+    seconds = finite_number(env.get(DEADLINE_VARIABLE) or str(DEFAULT_TURN_SECONDS))
+    if seconds is None or not seconds > verifier_runner.TIMEOUT_SECONDS:
         bound = f"{verifier_runner.TIMEOUT_SECONDS:g}"
         raise TurnDeadlineError(f"{DEADLINE_VARIABLE} must be a number of seconds above {bound}")
     return seconds
@@ -94,6 +90,21 @@ class ChannelBackend:
     def verify(self, shown: Sequence[ShownEvent]) -> VerifierVerdict:
         s = self.session
         return self._verifier(request_json(s.company_id, s.customer_id, s.conversation_id, shown))
+
+
+def resolve_customer(
+    erp: ErpFacade, company: str, code: str, *, not_found: str
+) -> SessionCustomer | tuple[int, str]:
+    """The customer through erp_sim's port (D2), or the exit code and message of the refused
+    start: 2 and `not_found` when the port names no active customer (it answers an unknown
+    company and an unknown customer alike), 1 and the catalog text for any other failure. The
+    message holds neither the URL nor any value from the environment."""
+    found = erp.find_customer(company, code)
+    if not isinstance(found, Failure):
+        return found.value
+    if found.code is ErrorCode.CUSTOMER_NOT_FOUND:
+        return 2, not_found
+    return 1, f"{found.code.value}: {message_for(found.code)}"
 
 
 def compose(

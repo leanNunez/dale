@@ -11,9 +11,10 @@ times prices, exact as a `Decimal` (prices carry at most three decimals), then r
   plus `max_tokens` at the output price.
 - `cost_micros`: the actual cost from the reported usage, the formula of
   `evals/harness/pricing.py`, in micro-USD and rounded up.
-- `reference_request`: the system blocks, the tool schemas and one 2,000-character customer
-  message as the brain fences it, the smallest request a turn can make; while today's spend
-  leaves no room for it, a new turn or conversation is refused (design §4 step 6).
+- `reference_request`: the system blocks, the tool schemas and one customer message of the
+  longest length the contract takes (`MAX_CUSTOMER_TEXT`) as the brain fences it, the smallest
+  request a turn can make; while today's spend leaves no room for it, a new turn or conversation
+  is refused (design §4 step 6).
 
 `SqlSpendLedger` is the demo's `AttemptGate` (DD27, O4). `admit` reserves the worst case on the
 Buenos Aires day's row of `demo.spend_day` in one conditional update, so two attempts can never
@@ -33,24 +34,31 @@ from datetime import date, datetime
 from decimal import ROUND_CEILING, Context, Decimal, localcontext
 from typing import Any
 from uuid import UUID, uuid4
-from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
 
+from dale.apps.demo.day import day_of
 from dale.apps.demo.prices import PRICES, ModelPrices
-from dale.apps.demo.tables import TOKENS, spend_day, spend_request
+from dale.apps.demo.tables import TOKENS, SpendOutcome, spend_day, spend_request
 from dale.brain.application.fencing import customer_message
 from dale.brain.application.model_port import AttemptTicket, ModelRequest, ModelSettings, Usage
 from dale.brain.application.prompt import system_blocks
 from dale.brain.application.tools import TOOL_SCHEMAS
 from dale.shared.clock import Clock
+from dale.shared.customer_input import MAX_CUSTOMER_TEXT
+from dale.shared.failure_log import fail_closed
 
 FRAMING_TOKENS = 2_000
-REFERENCE_MESSAGE_CHARACTERS = 2_000  # the web contract's longest customer text
 EXACT = Context(prec=40)  # far above any token count times a price: no product is rounded
-DAY_ZONE = ZoneInfo("America/Argentina/Buenos_Aires")  # a spend day is a calendar day there
 logger = logging.getLogger(__name__)
+
+
+def quotes_statement(error: BaseException) -> bool:
+    """Whether the error's text carries a statement and its parameters, which may be a customer's
+    text or an address: the decision `fail_closed` takes from this app, which may import
+    SQLAlchemy (log D114)."""
+    return isinstance(error, sa.exc.StatementError)
 
 
 def _micros(*terms: tuple[int, Decimal]) -> int:
@@ -85,12 +93,8 @@ def cost_micros(usage: Usage, prices: ModelPrices) -> int:
 
 
 def reference_request(company_name: str) -> ModelRequest:
-    message = customer_message("x" * REFERENCE_MESSAGE_CHARACTERS)
+    message = customer_message("x" * MAX_CUSTOMER_TEXT)
     return ModelRequest(system_blocks(company_name), TOOL_SCHEMAS, (message,))
-
-
-def spend_day_of(instant: datetime) -> date:
-    return instant.astimezone(DAY_ZONE).date()
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,11 +125,11 @@ class SqlSpendLedger:
     def admit(self, settings: ModelSettings, request: ModelRequest) -> AttemptTicket | None:
         started, model = self._monotonic(), settings.model
         if (prices := self._prices.get(model)) is None:
-            _log(model, "no_price")
+            _log(model, SpendOutcome.NO_PRICE)
             return None
         reserved = reserve_micros(request, settings.max_tokens, prices)
         now, row = self._clock.now(), uuid4()
-        day, taken, outcome = spend_day_of(now), None, "refused"
+        day, taken, outcome = day_of(now), None, SpendOutcome.REFUSED
         try:
             with self._engine.begin() as conn:
                 taken = conn.execute(_reserve(day, reserved, self._cap)).scalar_one_or_none()
@@ -135,8 +139,8 @@ class SqlSpendLedger:
             # The transaction rolled back, so nothing is reserved. A COMMIT error that arrives
             # after the server committed leaves an open reservation for an unsent attempt:
             # overcounted, never undercounted.
-            taken, outcome = None, "ledger_error"
-            logger.error("spend ledger admit failed: %s", type(error).__name__)
+            taken, outcome = None, SpendOutcome.LEDGER_ERROR
+            fail_closed(logger, "spend ledger admit failed", error, quotes=quotes_statement)
         wait = round((self._monotonic() - started) * 1000)
         if taken is None:
             _log(model, outcome, reserved_micros=reserved, wait_ms=wait)
@@ -147,21 +151,22 @@ class SqlSpendLedger:
         held = ticket.reference
         if not isinstance(held, Reservation):
             logger.error("spend ledger settle got a foreign ticket")
-            _log(None, "foreign_ticket", charged=False)
+            _log(None, SpendOutcome.FOREIGN_TICKET, charged=False)
             return
-        cost, outcome, charged = held.reserved, "unknown", True  # unknown: the worst case
+        # unknown: the worst case, until the usage settles it
+        cost, outcome, charged = held.reserved, SpendOutcome.UNKNOWN, True
         try:
             if usage is not None:
-                cost, outcome = cost_micros(usage, self._prices[held.model]), "settled"
+                cost, outcome = cost_micros(usage, self._prices[held.model]), SpendOutcome.SETTLED
             with self._engine.begin() as conn:
                 closed = conn.execute(_close(held, cost, usage, outcome, self._clock.now()))
                 if closed.scalar_one_or_none() is None:  # closed before: nothing charged now
-                    cost, outcome, charged = 0, "already_settled", False
+                    cost, outcome, charged = 0, SpendOutcome.ALREADY_SETTLED, False
                 else:
                     conn.execute(_replace(held, cost))
         except Exception as error:  # never raises (log D29): the reservation stays, overcounted
-            outcome, charged = "settle_failed", False
-            logger.error("spend ledger settle failed: %s", type(error).__name__)
+            outcome, charged = SpendOutcome.SETTLE_FAILED, False
+            fail_closed(logger, "spend ledger settle failed", error, quotes=quotes_statement)
         elapsed = round((self._monotonic() - held.admitted_at) * 1000)
         times = {"wait_ms": held.wait_ms, "elapsed_ms": elapsed}
         money = {"reserved_micros": held.reserved, "cost_micros": cost, "charged": charged}
@@ -173,12 +178,12 @@ class SqlSpendLedger:
         if prices is None:
             return False
         reserved = reserve_micros(request, settings.max_tokens, prices)
-        today = spend_day.c.day == spend_day_of(self._clock.now())
+        today = spend_day.c.day == day_of(self._clock.now())
         try:
             with self._engine.connect() as conn:
                 spent = conn.scalar(sa.select(spend_day.c.committed_micros).where(today))
         except sa.exc.SQLAlchemyError as error:
-            logger.error("spend ledger read failed: %s", type(error).__name__)
+            fail_closed(logger, "spend ledger read failed", error, quotes=quotes_statement)
             return False
         return (spent or 0) + reserved <= self._cap
 
@@ -200,11 +205,11 @@ def _reserve(day: date, reserved: int, cap: int) -> sa.Executable:
 
 def _open(row: UUID, day: date, model: str, reserved: int, now: datetime) -> sa.Executable:
     values = {"id": row, "day": day, "model": model, "reserved_micros": reserved}
-    return sa.insert(spend_request).values(**values, outcome="reserved", created_at=now)
+    return sa.insert(spend_request).values(**values, outcome=SpendOutcome.RESERVED, created_at=now)
 
 
 def _close(
-    held: Reservation, cost: int, usage: Usage | None, outcome: str, now: datetime
+    held: Reservation, cost: int, usage: Usage | None, outcome: SpendOutcome, now: datetime
 ) -> sa.Executable:
     tokens = {name: getattr(usage, name) if usage else None for name in TOKENS}
     r = spend_request.c
@@ -225,7 +230,9 @@ def _replace(held: Reservation, cost: int) -> sa.Executable:
     )
 
 
-def _log(model: str | None, outcome: str, usage: Usage | None = None, **fields: Any) -> None:
+def _log(
+    model: str | None, outcome: SpendOutcome, usage: Usage | None = None, **fields: Any
+) -> None:
     """The attempt's line: numbers and names only, never any text of the request. `charged`
     says whether this settle changed the day's total."""
     line: dict[str, Any] = {"event": "model_attempt", "model": model, "outcome": outcome}

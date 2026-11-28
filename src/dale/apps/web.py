@@ -49,11 +49,13 @@ from dale.apps.compose import (
     Verifier,
     app_engine,
     compose,
+    resolve_customer,
     turn_deadline,
 )
 from dale.apps.demo import settings as demo_settings
 from dale.apps.demo.settings import DemoSettings
 from dale.apps.demo.transcripts import SqlTranscripts
+from dale.apps.env import names, whole_number
 from dale.apps.verifier_runner import StoredOrder, VerifierVerdict, run_verifier
 from dale.brain.application.model_port import ModelPort
 from dale.brain.application.take_turn import TurnResult
@@ -74,14 +76,14 @@ from dale.erp_sim.infrastructure.facade import SqlErpFacade
 from dale.erp_sim.public import ErpFacade
 from dale.shared.clock import Clock, SystemClock
 from dale.shared.customer_input import CustomerText, KeyPress
-from dale.shared.errors import ErrorCode, Failure, message_for
+from dale.shared.errors import Failure
 from dale.shared.ids import ProductId
 from dale.shared.money import Money
 from dale.shared.shown_events import ShownEvent, ShownLine
 
 HOST: Final = "127.0.0.1"
 CHANNEL: Final = "web"
-PORT_VARIABLE, DEFAULT_PORT = "DALE_WEB_PORT", 8000
+PORT_VARIABLE, DEFAULT_PORT, MAX_PORT = "DALE_WEB_PORT", 8000, 65535
 COMPANY_VARIABLE, URL_VARIABLE = "DALE_WEB_COMPANY", "DALE_APP_DATABASE_URL"
 CUSTOMER_VARIABLE, DEFAULT_CUSTOMER = "DALE_WEB_CUSTOMER", "C-001"
 HOSTS_VARIABLE, ORIGINS_VARIABLE = "DALE_WEB_ALLOWED_HOSTS", "DALE_WEB_ALLOWED_ORIGINS"
@@ -91,8 +93,20 @@ PAGE = Path(__file__).resolve().parents[3] / "apps" / "web" / "dist"  # in a sou
 REASONS: Final = frozenset(get_args(VerdictReason))
 
 
-class SettingsError(ValueError):
-    pass
+class StartupError(Exception):
+    """The host refuses to start: `main` prints the message to stderr and exits with the code.
+    The message names a variable or a catalog code, never a value from the environment."""
+
+    def __init__(self, exit_code: int, message: str) -> None:
+        super().__init__(message)
+        self.exit_code, self.message = exit_code, message
+
+
+class SettingsError(StartupError, ValueError):
+    """A setting is missing or invalid: exit 2."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(2, message)
 
 
 @dataclass(frozen=True)
@@ -116,10 +130,9 @@ def settings(env: Mapping[str, str]) -> WebSettings:
     page = Path(env[PAGE_VARIABLE]) if env.get(PAGE_VARIABLE) else PAGE
     if env.get(PAGE_VARIABLE) and not page.is_dir():  # unset: v0.2, no page if none is built
         raise SettingsError(f"{PAGE_VARIABLE} must name a directory")
-    raw = env.get(PORT_VARIABLE) or str(DEFAULT_PORT)
-    if not (raw.isascii() and len(raw) <= 5 and raw.isdigit() and 0 < int(raw) < 65536):
+    if (port := whole_number(env, PORT_VARIABLE, DEFAULT_PORT, MAX_PORT, max_chars=5)) is None:
         raise SettingsError(f"{PORT_VARIABLE} must be a port number")
-    port, hosts, origins = int(raw), _names(env, HOSTS_VARIABLE), _names(env, ORIGINS_VARIABLE)
+    hosts, origins = names(env, HOSTS_VARIABLE), names(env, ORIGINS_VARIABLE)
     customer = env.get(CUSTOMER_VARIABLE) or DEFAULT_CUSTOMER
     allow = AllowList.loopback(port, hosts, origins)
     urls = env[URL_VARIABLE], env[verifier_runner.URL_VARIABLE]
@@ -130,31 +143,26 @@ def settings(env: Mapping[str, str]) -> WebSettings:
     return WebSettings(port, env[COMPANY_VARIABLE], customer, *urls, allow, seconds, mode, page)
 
 
-def _names(env: Mapping[str, str], variable: str) -> list[str]:
-    return [name for name in env.get(variable, "").split(",") if name.strip()]
-
-
-def demo_config(env: Mapping[str, str], config: WebSettings) -> DemoSettings | str:
-    """The demo settings, or why demo mode does not start; nothing is built before this."""
+def demo_config(env: Mapping[str, str], config: WebSettings) -> DemoSettings:
+    """The demo settings, or a `StartupError` (exit 2) saying why demo mode does not start;
+    nothing is built before this."""
     try:
         demo = demo_settings.parse(env, turn_seconds=config.turn_seconds, press_wait=PRESS_WAIT)
     except demo_settings.DemoSettingsError as error:
-        return str(error)
+        raise SettingsError(str(error)) from error
     if not config.page.is_dir():
-        return f"{PAGE_VARIABLE} must name a directory"
-    return web_demo.settings_error(config.company, demo) or demo
+        raise SettingsError(f"{PAGE_VARIABLE} must name a directory")
+    if refused := web_demo.settings_error(config.company, demo):
+        raise SettingsError(refused)
+    return demo
 
 
-def startup_error(erp: ErpFacade, config: WebSettings) -> tuple[int, str] | None:
-    """The configured customer through erp_sim's port (D2), or the exit code and message. The
-    port answers an unknown company and an unknown customer alike, so both variables are named;
-    neither the URL nor any value from the environment is printed."""
-    found = erp.find_customer(config.company, config.customer)
-    if not isinstance(found, Failure):
-        return None
-    if found.code is ErrorCode.CUSTOMER_NOT_FOUND:
-        return 2, f"{COMPANY_VARIABLE} and {CUSTOMER_VARIABLE} name no active customer"
-    return 1, f"{found.code.value}: {message_for(found.code)}"
+def startup_error(erp: ErpFacade, config: WebSettings) -> StartupError | None:
+    """The configured customer through erp_sim's port (D2), or why the host does not start. The
+    port answers an unknown company and an unknown customer alike, so both variables are named."""
+    named = f"{COMPANY_VARIABLE} and {CUSTOMER_VARIABLE} name no active customer"
+    found = resolve_customer(erp, config.company, config.customer, not_found=named)
+    return StartupError(*found) if isinstance(found, tuple) else None
 
 
 def sql_erp(engine: sa.Engine) -> ErpFacade:
@@ -283,23 +291,20 @@ def main(argv: Sequence[str] | None = None, erp: Callable[[sa.Engine], ErpFacade
     argparse.ArgumentParser(prog="dale-web", description=f"Serves Dale on {HOST}.").parse_args(argv)
     try:
         config = settings(os.environ)
-    except SettingsError as error:
-        print(error, file=sys.stderr)
-        return 2
-    demo = demo_config(os.environ, config) if config.mode == "demo" else None
-    if isinstance(demo, str):
-        print(demo, file=sys.stderr)
-        return 2
+        demo = demo_config(os.environ, config) if config.mode == "demo" else None
+    except StartupError as error:
+        print(error.message, file=sys.stderr)
+        return error.exit_code
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     engine = app_engine(config.database_url)
     try:
         app = served_app(engine, erp(engine), config, demo)
-        if isinstance(app, tuple):
-            print(app[1], file=sys.stderr)
-            return app[0]
         uvicorn.Server(server_config(app, config.port)).run()
+    except StartupError as error:
+        print(error.message, file=sys.stderr)
+        return error.exit_code
     finally:
         engine.dispose()
     return 0
@@ -307,20 +312,20 @@ def main(argv: Sequence[str] | None = None, erp: Callable[[sa.Engine], ErpFacade
 
 def served_app(
     engine: sa.Engine, erp: ErpFacade, config: WebSettings, demo: DemoSettings | None
-) -> ASGIApp | tuple[int, str]:
-    """The guarded app of either mode, or the exit code and message of a failed start check."""
+) -> ASGIApp:
+    """The guarded app of either mode, or a `StartupError` from a failed start check."""
     verifier = partial(run_verifier, database_url=config.verifier_url)
     clock, seconds, ready = SystemClock(), config.turn_seconds, database_ready(engine)
     if demo is None:
         if failed := startup_error(erp, config):
-            return failed
+            raise failed
         build = backends(
             engine, config.company, config.customer, AnthropicModel, clock, verifier, seconds
         )
         return create_app(config.allow, ready, config.page, InMemoryRegistry(build), None, None)
     who = web_demo.template(erp, config.company, demo.template_customer)
     if isinstance(who, tuple):
-        return who
+        raise StartupError(*who)
     found = web_demo.registry(engine, demo, who, ComposedBackend, verifier, seconds, clock)
     sink = web_demo.Transcripts(SqlTranscripts(engine, clock))  # on the app engine (log D103)
     app = create_app(config.allow, ready, config.page, found, NOTICE, demo.session_secret, sink)
