@@ -269,6 +269,7 @@ class LendingRegistry:
         return sum(len(b.said) + len(b.pressed) for b in self.backends)
 
 
+ACCEPTED = {"notice_version": NOTICE.version}  # the demo create's body; local mode ignores it
 BODY = {"messages": {"text": "hola"}, "confirm": {"proposal_id": str(PID)}}
 BODY["cancel"] = BODY["confirm"]
 SITE, PEER, KEY, TOKEN = "http://127.0.0.1:8000", "192.0.2.10", b"k" * 32, "A" * 43
@@ -288,7 +289,7 @@ def test_a_registry_implementing_the_port_runs_the_host_unchanged(demo: bool) ->
     registry = LendingRegistry()
     client = lent_host(registry, demo)
 
-    created = client.post("/v1/conversations", headers=SENT, content=b"{}")
+    created = client.post("/v1/conversations", headers=SENT, json=ACCEPTED)
     talk = created.json()["conversation_id"]
     turn = client.post(f"/v1/conversations/{talk}/messages", headers=SENT, json={"text": "hola"})
 
@@ -354,11 +355,11 @@ def test_a_code_from_the_registry_is_the_answer_and_runs_nothing(
 ) -> None:
     registry = LendingRegistry()
     client = lent_host(registry, demo=True)
-    talk = client.post("/v1/conversations", headers=SENT, content=b"{}").json()["conversation_id"]
+    talk = client.post("/v1/conversations", headers=SENT, json=ACCEPTED).json()["conversation_id"]
     registry.refused = refused
 
     responses = [
-        client.post("/v1/conversations", headers=SENT, content=b"{}"),
+        client.post("/v1/conversations", headers=SENT, json=ACCEPTED),
         client.post(f"/v1/conversations/{talk}/{action}", headers=SENT, json=BODY[action]),
     ]
 
