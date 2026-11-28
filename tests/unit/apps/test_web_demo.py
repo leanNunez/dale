@@ -4,6 +4,7 @@ a monotonic clock and fails closed, the step-8 counters answer `demo_paused` unt
 startup checks name what is wrong, and a visitor that cannot be created builds nothing."""
 
 import threading
+from collections.abc import Callable
 from dataclasses import replace
 
 import pytest
@@ -47,12 +48,14 @@ class Ledger:
         self.room, self.reads, self.log = room, 0, list[str]()
         self.raises: Exception | None = None
         self.hold, self.release = False, threading.Event()
+        self.on_read: Callable[[], None] = lambda: None
 
     def has_room(self, settings: ModelSettings, request: ModelRequest) -> bool:
         self.reads += 1
         self.log.append("room")
         if self.hold:
             assert self.release.wait(5)
+        self.on_read()
         if self.raises is not None:
             raise self.raises
         return self.room
@@ -121,6 +124,21 @@ def test_concurrent_requests_cost_one_read() -> None:  # log D93: thread-safe
     ledger = Ledger()
     ledger.hold = True
     found, _ = policy(Switch(), ledger)
+    answers: list[WebErrorCode | None] = []
+    threads = [threading.Thread(target=lambda: answers.append(found.admit())) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    ledger.release.set()
+    for thread in threads:
+        thread.join(5)
+    assert answers == [None] * 8 and ledger.reads == 1
+
+
+def test_a_slow_read_still_serves_the_waiters() -> None:  # log D96: the clock is read after it
+    clock, ledger = Clock(), Ledger()
+    ledger.hold = True
+    ledger.on_read = lambda: setattr(clock, "now", clock.now + 3 * web_demo.ADMIT_SECONDS)
+    found = web_demo.Policy(Switch(), ledger, REQUEST, web_demo.FAIL_CLOSED, monotonic=clock)
     answers: list[WebErrorCode | None] = []
     threads = [threading.Thread(target=lambda: answers.append(found.admit())) for _ in range(8)]
     for thread in threads:
