@@ -26,7 +26,7 @@ from tests.conftest import role_url
 from tests.integration.test_proposals import NOW
 from tests.integration.test_terminal_app import SCRIPT, never_built
 from tests.unit.brain.test_loop import ScriptedModel
-from tests.unit.channels.web.test_conversations import FakeBackend
+from tests.unit.channels.web.fakes import FakeBackend
 from tests.unit.test_web_app import FakeServer
 
 pytestmark = pytest.mark.integration

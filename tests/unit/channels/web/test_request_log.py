@@ -23,8 +23,7 @@ from dale.channels.web.guard import AllowList
 from dale.channels.web.registry import DemoRegistry
 from dale.channels.web.request_log import RequestLog
 from dale.channels.web.session import session_hash
-from tests.unit.channels.web.fakes import Policy
-from tests.unit.channels.web.test_conversations import (
+from tests.unit.channels.web.fakes import (
     ACCEPTED,
     HELLO,
     KEY,
@@ -34,6 +33,7 @@ from tests.unit.channels.web.test_conversations import (
     SITE,
     TOKEN,
     FakeBackend,
+    Policy,
 )
 
 TEXT, AGENT = "zorzal-7c1e quiero yerba", "Mozilla/5.0 (Sonda 7c1e)"

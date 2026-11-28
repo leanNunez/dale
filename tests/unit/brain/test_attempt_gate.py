@@ -20,7 +20,8 @@ from dale.brain.application.model_port import (
     parse_response,
 )
 from dale.brain.infrastructure import anthropic_model as live
-from tests.unit.brain.test_anthropic_retry import REPLY, Clock, FakeClient, status, timed_out
+from tests.support.clocks import Clock
+from tests.unit.brain.test_anthropic_retry import REPLY, FakeClient, status, timed_out
 
 
 class LoggedClient(FakeClient):
@@ -62,7 +63,7 @@ class FakeGate:
 
 def gated(*outcomes: Any, left: float | None = 30.0, refuse_at: int | None = None) -> Any:
     log: list[Any] = []
-    clock = Clock()
+    clock = Clock(0.0)
     client, gate = LoggedClient(log, clock, *outcomes), FakeGate(log, clock, refuse_at)
     model = live.AnthropicModel(client, gate=gate, sleep=lambda s: None)  # type: ignore[arg-type]
     request = ModelRequest((), (), ({"role": "user"},), Deadline.after(left, clock))
@@ -170,7 +171,7 @@ def test_a_gate_changes_no_request_parameter() -> None:
     model, request, _, client, gate = gated(REPLY, left=None)  # same timeout for both
     model.complete(request)
     log: list[Any] = []
-    plain_client = LoggedClient(log, Clock(), REPLY)
+    plain_client = LoggedClient(log, Clock(0.0), REPLY)
     live.AnthropicModel(plain_client).complete(request)  # type: ignore[arg-type]
     assert client.params == plain_client.params == [live.request_params(MODEL_SETTINGS, request)]
     assert client.options == plain_client.options

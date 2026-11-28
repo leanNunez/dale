@@ -15,19 +15,22 @@ from dale.channels.web.registry import DemoRegistry, Hooks
 from dale.shared.customer_input import CustomerText
 from tests.support.clocks import Clock
 from tests.unit.channels.web.fakes import (
+    HELLO,
     MINUTE,
     NOT_FOUND,
+    WAIT,
     A,
     B,
     Factory,
+    FakeBackend,
     Policy,
     Waiter,
     created,
     demo,
     lent,
     on_thread,
+    said,
 )
-from tests.unit.channels.web.test_conversations import HELLO, WAIT, FakeBackend, said
 
 PAUSED = WebErrorCode.DEMO_PAUSED
 

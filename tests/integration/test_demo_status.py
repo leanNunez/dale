@@ -15,7 +15,7 @@ from dale.apps.demo import tables as t
 from dale.apps.demo.cli import URL_VARIABLE, main
 from dale.shared.clock import FrozenClock
 from tests.conftest import role_url
-from tests.integration.test_demo_control import seed
+from tests.integration.conftest import seed
 
 pytestmark = pytest.mark.integration
 NOW = datetime(2026, 11, 27, 12, tzinfo=UTC)  # 09:00 in Buenos Aires

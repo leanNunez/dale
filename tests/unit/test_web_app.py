@@ -39,7 +39,7 @@ from dale.erp_sim.public import ErpFacade, SessionCustomer
 from dale.shared.errors import ErrorCode, Failure, Ok, Result
 from dale.shared.ids import CompanyId, CustomerId
 from dale.shared.money import Money
-from tests.unit.channels.web.test_conversations import FakeBackend
+from tests.unit.channels.web.fakes import FakeBackend
 
 REQUIRED = {
     "DALE_WEB_COMPANY": "el-hornero",

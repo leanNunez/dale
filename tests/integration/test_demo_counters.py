@@ -33,8 +33,8 @@ from dale.channels.web.demo import NOTICE, Visitor
 from dale.channels.web.errors import WebErrorCode
 from dale.channels.web.session import COOKIE
 from dale.shared.clock import FrozenClock
+from tests.integration.conftest import waiting_on_a_lock
 from tests.integration.test_proposals import NOW
-from tests.integration.test_spend_ledger import MIDNIGHT, Frozen, _waiting_on_a_lock
 from tests.integration.test_web_demo import (
     DEMO,
     HELLO,
@@ -48,6 +48,7 @@ from tests.integration.test_web_demo import (
     say,
     visitors,
 )
+from tests.support.clocks import MIDNIGHT, Frozen
 
 pytestmark = pytest.mark.integration
 IP, OTHER = "203.0.113.7", "203.0.113.8"
@@ -140,7 +141,7 @@ def test_two_creates_at_the_limit_never_both_pass(
         ]
         for thread in threads:
             thread.start()
-        _waiting_on_a_lock(2)  # both are inside their transaction, neither has decided
+        waiting_on_a_lock(2)  # both are inside their transaction, neither has decided
         holder.rollback()  # the new row never existed: both race to create it
     for thread in threads:
         thread.join(10)
@@ -172,7 +173,7 @@ def test_two_creates_racing_for_the_ip_row_roll_back_the_loser_session(
         ]
         for thread in threads:
             thread.start()
-        _waiting_on_a_lock(2)  # both hold a new session row and wait on the IP row
+        waiting_on_a_lock(2)  # both hold a new session row and wait on the IP row
         holder.rollback()  # the new row never existed: both race to create it
     for thread in threads:
         thread.join(10)

@@ -15,7 +15,7 @@ from dale.channels.web.conversations import InMemoryRegistry
 from dale.channels.web.errors import WebErrorCode
 from dale.channels.web.guard import AllowList, RequestGuard
 from dale.shared.errors import ErrorCode
-from tests.unit.channels.web.test_conversations import FakeBackend
+from tests.unit.channels.web.fakes import FakeBackend
 
 PORT = 8000
 JSON = {"content-type": "application/json", "origin": f"http://127.0.0.1:{PORT}"}

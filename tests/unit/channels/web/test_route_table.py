@@ -12,8 +12,7 @@ from starlette.testclient import TestClient
 from dale.channels.web.app import build_api, create_app
 from dale.channels.web.conversations import InMemoryRegistry
 from dale.channels.web.guard import AllowList
-from tests.unit.channels.web.fakes import TABLE, TALK
-from tests.unit.channels.web.test_conversations import DONE, HELLO, PID, SUMMARY, FakeBackend, said
+from tests.unit.channels.web.fakes import DONE, HELLO, PID, SUMMARY, TABLE, TALK, FakeBackend, said
 from tests.unit.channels.web.test_routes import (
     PORT,
     POST,

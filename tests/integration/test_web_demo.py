@@ -38,8 +38,7 @@ from dale.erp_sim.infrastructure.facade import SqlErpFacade, SqlVisitorCustomers
 from dale.erp_sim.infrastructure.seed import el_hornero, reseed
 from dale.erp_sim.public import SessionCustomer, VisitorCustomers
 from dale.shared.clock import FrozenClock
-from tests.integration.conftest import clear_conversations
-from tests.integration.test_demo_control import seed
+from tests.integration.conftest import clear_conversations, seed
 from tests.integration.test_proposals import NOW
 from tests.integration.test_web_confirm import SHOP, verifier
 from tests.support.clocks import Clock

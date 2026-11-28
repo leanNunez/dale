@@ -22,30 +22,28 @@ from dale.shared.customer_input import CustomerText, Key, KeyPress
 from dale.shared.errors import ErrorCode
 from tests.support.clocks import Clock
 from tests.unit.channels.web.fakes import (
+    DONE,
+    HELLO,
     MINUTE,
     NOT_FOUND,
+    PID,
+    SUMMARY,
+    WAIT,
     A,
     B,
     C,
     Factory,
+    FakeBackend,
     Policy,
+    Running,
+    code,
     created,
     demo,
     lent,
     on_thread,
     reset,
-    visitor,
-)
-from tests.unit.channels.web.test_conversations import (
-    DONE,
-    HELLO,
-    PID,
-    SUMMARY,
-    WAIT,
-    FakeBackend,
-    Running,
-    code,
     said,
+    visitor,
 )
 
 

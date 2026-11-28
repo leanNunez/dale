@@ -13,7 +13,7 @@ from dale.channels.web.conversations import PressLocks, Reply, WebConversation
 from dale.shared.customer_input import CustomerText, Key, KeyPress
 from dale.shared.errors import ErrorCode, message_for
 from dale.shared.shown_events import OrderRejected, ShownEvent, SystemNotice
-from tests.unit.channels.web.test_conversations import (
+from tests.unit.channels.web.fakes import (
     DONE,
     HELLO,
     NEWER,
