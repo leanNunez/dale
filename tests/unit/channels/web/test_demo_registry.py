@@ -78,15 +78,17 @@ type Answer = WebErrorCode | BaseException | None
 
 class Policy:
     """The demo policy port (design §4 steps 6 and 8): each call is logged, and answers its
-    `admits` or `creates` (a code, `None` to let the request on, or an exception it raises).
-    With `gate` set, a call named `gated` (any call when empty) signals `entered` and waits for
-    it."""
+    `admits`, `creates` or `turns` (a code, `None` to let the request on, or an exception it
+    raises). With `gate` set, a call named `gated` (any call when empty) signals `entered` and
+    waits for it."""
 
     def __init__(self, log: list[str] | None = None) -> None:
         self.log = [] if log is None else log
         self.admits: Answer = None
         self.creates: Answer = None
+        self.turns: Answer = None
         self.counted: list[Visitor] = []
+        self.turned: list[Visitor] = []
         self.gate: threading.Event | None = None
         self.gated, self.entered = "", threading.Event()
 
@@ -96,6 +98,10 @@ class Policy:
     def count_create(self, visitor: Visitor) -> WebErrorCode | None:
         self.counted.append(visitor)
         return self._answer("count_create", self.creates)
+
+    def count_turn(self, visitor: Visitor) -> WebErrorCode | None:
+        self.turned.append(visitor)
+        return self._answer("count_turn", self.turns)
 
     def _answer(self, name: str, answer: Answer) -> WebErrorCode | None:
         self.log.append(name)
@@ -313,7 +319,8 @@ def test_the_press_wait_reaches_the_conversations_press_locks() -> None:
     backend = FakeBackend([said([HELLO, SUMMARY])], [DONE])
     registry = DemoRegistry(lambda: backend, Policy(), clock=Clock(), press_wait=0.05)
     talk = created(registry, A)
-    talk.turn(CustomerText("quiero yerba"))
+    with registry.using(talk.id, A):  # a turn needs its requester (log D91)
+        talk.turn(CustomerText("quiero yerba"))
     backend.hold = True
     first = Running(lambda: talk.press(PID))
     try:

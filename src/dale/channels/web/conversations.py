@@ -11,13 +11,14 @@ frees it (S12.2).
 Lock order, fixed: a press takes (1) the press lock of its proposal id, waiting at most
 `PRESS_WAIT` seconds, then (2) the conversation lock without waiting. A turn and a cancel
 take only (2). No path holds (2) while it takes (1), and no request waits for (2), so no
-request can wait on another in a cycle; `withdraw` waits for (2) holding nothing else (B66).
+request can wait on another in a cycle; `withdraw` waits for (2) holding nothing else (B66). A
+demo turn's `admit` hook runs under (2) and takes its turn slot without waiting (log D78).
 `PressLocks` holds its own mutex only around its table.
 """
 
 import threading
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import Final, Protocol
 from uuid import UUID, uuid4
@@ -59,6 +60,7 @@ PRESS_WAIT: Final = 60.0  # seconds a press waits for a running press of the sam
 WAITERS: Final = 1  # presses that may wait for a running press of the same proposal
 type Code = WebErrorCode | ErrorCode
 type Payload = ShownEvent | ToolCalled | VerdictIssued
+type Admit = Callable[[], AbstractContextManager[Code | None]]  # a turn's checks (log D78)
 WRAPPERS: Final[dict[type, Callable[..., WebEvent]]] = {
     AssistantText: AssistantTextEvent,
     ProposalSummary: ProposalSummaryEvent,
@@ -175,10 +177,19 @@ class PressLocks:
 
 
 class WebConversation:
+    """`admit`, when given, runs each turn's checks under the conversation lock and before the
+    backend: it yields `None` to let the turn on or the code that answers it, and its exit
+    releases what it took. Demo mode installs it (`DemoRegistry`); local mode and presses have
+    none (log D78)."""
+
     def __init__(
-        self, conversation_id: UUID, backend: WebBackend, presses: PressLocks | None = None
+        self,
+        conversation_id: UUID,
+        backend: WebBackend,
+        presses: PressLocks | None = None,
+        admit: Admit | None = None,
     ) -> None:
-        self.id, self._backend = conversation_id, backend
+        self.id, self._backend, self._admit = conversation_id, backend, admit
         self.transcript: list[ShownEvent] = []  # only shown events: what the verifier judges
         self.pending = Pending()
         self._summaries: set[UUID] = set()  # ids shown in a ProposalSummary
@@ -192,9 +203,11 @@ class WebConversation:
     def turn(self, said: CustomerText) -> Reply:
         """Tool calls in call order, then the shown events, then the verdict when an
         `OrderConfirmed` was shown (W13). A raised turn shows nothing and keeps `Pending`."""
-        with self._exclusive() as free:
+        with self._exclusive() as free, self._checked(free) as refused:  # the lock, then the hook
             if not free:
                 return self._busy()
+            if refused is not None:  # the answer, never `turn_failed`; no backend call
+                return self._finish([], refused)
             result = step("turn", lambda: self._backend.take_turn(said))
             if result is None:
                 return self._finish([], WebErrorCode.TURN_FAILED)
@@ -274,6 +287,10 @@ class WebConversation:
         seq, pending = self._published
         envelope = reply.envelope.model_copy(update={"seq": seq, "pending_proposal_id": pending})
         return Reply(envelope, reply.status)
+
+    def _checked(self, free: bool) -> AbstractContextManager[Code | None]:
+        """The turn's `admit` hook, entered only once the conversation lock is held."""
+        return self._admit() if free and self._admit is not None else nullcontext()
 
     @contextmanager
     def _exclusive(self) -> Iterator[bool]:
