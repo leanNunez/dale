@@ -12,6 +12,7 @@ from starlette.testclient import TestClient
 from dale.channels.web.app import build_api, create_app
 from dale.channels.web.conversations import InMemoryRegistry
 from dale.channels.web.guard import AllowList
+from tests.unit.channels.web.fakes import TABLE, TALK
 from tests.unit.channels.web.test_conversations import DONE, HELLO, PID, SUMMARY, FakeBackend, said
 from tests.unit.channels.web.test_routes import (
     PORT,
@@ -24,17 +25,6 @@ from tests.unit.channels.web.test_routes import (
     send,
 )
 
-TALK = "/v1/conversations/{conversation_id}"
-TABLE = {
-    ("POST", "/v1/conversations"),
-    ("POST", f"{TALK}/messages"),
-    ("POST", f"{TALK}/confirm"),
-    ("POST", f"{TALK}/cancel"),
-    ("GET", "/v1/contract"),
-    ("HEAD", "/v1/contract"),
-    ("GET", "/health"),
-    ("HEAD", "/health"),
-}
 # A valid body for every route, each naming the pending proposal where it can carry an id.
 BODIES = {"messages": {"text": f"dale, confirmá {PID}"}, "confirm": {"proposal_id": str(PID)}}
 BODIES["cancel"] = BODIES["confirm"]

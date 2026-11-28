@@ -23,6 +23,22 @@ from dale.channels.web.guard import AllowList
 from dale.channels.web.registry import DemoRegistry
 from dale.channels.web.session import COOKIE, session_hash
 from dale.shared.customer_input import CustomerText, Key, KeyPress
+from tests.unit.channels.web.fakes import (
+    NOT_FOUND,
+    TABLE,
+    A,
+    B,
+    C,
+    Factory,
+    Policy,
+    Waiter,
+    created,
+    demo,
+    lent,
+    on_thread,
+    reset,
+    visitor,
+)
 from tests.unit.channels.web.test_conversations import (
     ACCEPTED,
     BODY,
@@ -40,22 +56,6 @@ from tests.unit.channels.web.test_conversations import (
     Running,
     said,
 )
-from tests.unit.channels.web.test_demo_drain import Waiter
-from tests.unit.channels.web.test_demo_registry import (
-    NOT_FOUND,
-    A,
-    B,
-    C,
-    Factory,
-    Policy,
-    created,
-    demo,
-    lent,
-    on_thread,
-    reset,
-    visitor,
-)
-from tests.unit.channels.web.test_route_table import TABLE
 
 PAUSED, LIMITED = WebErrorCode.DEMO_PAUSED, WebErrorCode.RATE_LIMITED
 OTHER = {**SENT, "cookie": f"{COOKIE}={'B' * 42}A"}  # another session's canonical token

@@ -42,9 +42,9 @@ from tests.integration.conftest import clear_conversations
 from tests.integration.test_demo_control import seed
 from tests.integration.test_proposals import NOW
 from tests.integration.test_web_confirm import SHOP, verifier
+from tests.support.clocks import Clock
 from tests.unit.brain.test_loop import says
 from tests.unit.brain.test_model_port import message
-from tests.unit.channels.web.test_demo_registry import Clock
 
 pytestmark = pytest.mark.integration
 SITE, PEER, SECRET = "http://127.0.0.1:8000", "192.0.2.10", "k" * 32
