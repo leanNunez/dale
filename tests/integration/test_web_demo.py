@@ -21,7 +21,8 @@ from starlette.testclient import TestClient
 from dale.apps import web, web_demo
 from dale.apps.demo import settings as demo_settings
 from dale.apps.demo.control import SqlControl
-from dale.apps.demo.tables import spend_day, spend_request
+from dale.apps.demo.settings import DemoSettings
+from dale.apps.demo.tables import counter, spend_day, spend_request
 from dale.brain.application.model_port import AttemptGate, ModelPort, ModelResponse
 from dale.brain.infrastructure import tables as brain
 from dale.brain.infrastructure.anthropic_model import AnthropicModel
@@ -83,7 +84,7 @@ class Client:
 
 
 class Open:
-    """Step 8 that lets everything on, standing for slice 10's counters (log D94)."""
+    """Step 8 that lets everything on, so the other cases run past the daily limits (log D94)."""
 
     def count_create(self, visitor: Visitor) -> WebErrorCode | None:
         return None
@@ -107,10 +108,12 @@ class Host:
 def host(
     db: Engine,
     *clients: Client,
-    counters: web_demo.Counters = OPEN,
+    counters: web_demo.Counters | None = OPEN,
     visitors: VisitorCustomers | None = None,
+    demo: DemoSettings = DEMO,
 ) -> Host:
-    """One scripted client per conversation, in the order they are built."""
+    """One scripted client per conversation, in the order they are built; `counters=None` is
+    the production default, the daily SQL counters."""
     queue, built, clock, tick = list(clients), list[Client](), FrozenClock(NOW), Clock()
 
     def model(gate: AttemptGate) -> ModelPort:
@@ -121,7 +124,7 @@ def host(
     assert isinstance(who, SessionCustomer)
     found = web_demo.registry(
         db,
-        DEMO,
+        demo,
         who,
         web.ComposedBackend,
         verifier(),
@@ -139,7 +142,8 @@ def host(
 
 @pytest.fixture
 def demo_db(app: Engine, engines: dict[str, Engine]) -> Iterator[Engine]:
-    """El Hornero with no visitor, no spend and a running demo; all of it put back afterwards."""
+    """El Hornero with no visitor, no spend, no counts and a running demo; all of it put back
+    afterwards."""
 
     def clear() -> None:
         clear_conversations(app)
@@ -148,6 +152,7 @@ def demo_db(app: Engine, engines: dict[str, Engine]) -> Iterator[Engine]:
         with engines["dale_owner"].begin() as conn:  # dale_app may not delete spend rows
             conn.execute(sa.delete(spend_request))
             conn.execute(sa.delete(spend_day))
+            conn.execute(sa.delete(counter))
 
     clear()
     SqlControl(app, FrozenClock(NOW)).resume()
@@ -255,11 +260,17 @@ def test_a_create_without_the_notice_creates_no_visitor(demo_db: Engine) -> None
     assert (visitors(demo_db), h.registry.live(), h.clients[0].sent) == ([], 0, 0)
 
 
-def test_the_production_counters_create_nothing_until_slice_10(demo_db: Engine) -> None:  # D94
-    h = host(demo_db, Client(HELLO), counters=web_demo.FAIL_CLOSED)
-    response = post(h, "/v1/conversations", {"notice_version": NOTICE.version})
-    assert answer(response) == (503, "demo_paused")
-    assert (visitors(demo_db), h.registry.live(), h.registry.wait_idle(0)) == ([], 0, True)
+def test_the_production_counters_are_the_daily_counters(demo_db: Engine) -> None:  # D94, D100
+    h = host(demo_db, Client(HELLO), counters=None)
+    talk = opened(h)
+    assert answer(say(h, talk, "hola")) == (200, None)
+    with demo_db.connect() as conn:
+        counts = conn.execute(sa.select(counter.c.kind, counter.c.count).order_by(counter.c.kind))
+        assert list(counts) == [
+            ("ip_conversations", 1),
+            ("ip_turns", 1),
+            ("session_conversations", 1),
+        ]
 
 
 def spend(engines: dict[str, Engine], micros: int) -> None:

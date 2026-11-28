@@ -18,6 +18,7 @@ from starlette.types import ASGIApp
 
 from dale.apps import compose, web, web_demo
 from dale.apps.demo import settings as demo_settings
+from dale.apps.demo.counters import SqlCounters
 from dale.apps.verifier_runner import (
     TIMEOUT_SECONDS,
     Finding,
@@ -415,7 +416,7 @@ def test_demo_mode_refuses_a_missing_template(
 
 def test_demo_mode_serves_a_demo_registry_with_the_notice_and_the_secret(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:  # log D78, D94
+) -> None:  # log D78, D94, D100
     def never(*_: object, **__: object) -> NoReturn:
         raise AssertionError("a local piece was built in demo mode")
 
@@ -429,16 +430,24 @@ def test_demo_mode_serves_a_demo_registry_with_the_notice_and_the_secret(
         asked.append(kwargs)
         return real(*args, **kwargs)
 
+    stores: list[tuple[Any, ...]] = []
+
+    def store(*args: Any) -> SqlCounters:
+        stores.append(args)
+        return SqlCounters(*args)
+
     monkeypatch.setattr(web_demo, "registry", registry)
+    monkeypatch.setattr(web_demo, "SqlCounters", store)
     built = served(monkeypatch)
     assert web.main([], erp=lambda engine: cast(ErpFacade, FakeErp())) == 0
     [(found, demo, key)] = built
     assert isinstance(found, DemoRegistry) and (demo, key) == (NOTICE, b"k" * 32)
     assert len(FakeServer.started) == 1
-    [kwargs] = asked  # production keeps the fail-closed counters until slice 10
+    [kwargs] = asked  # production counts with the daily SQL counters (log D100)
     assert "counters" not in kwargs
-    default = inspect.signature(real).parameters["counters"].default
-    assert default is web_demo.FAIL_CLOSED
+    assert inspect.signature(real).parameters["counters"].default is None
+    [(engine, settings, _)] = stores
+    assert isinstance(engine, sa.Engine) and settings.session_secret == b"k" * 32
 
 
 def test_an_unset_page_dir_keeps_v02_in_local_mode() -> None:

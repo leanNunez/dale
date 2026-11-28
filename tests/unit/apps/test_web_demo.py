@@ -1,7 +1,8 @@
 """The demo wiring's own pieces (O4, O5, S4.8, S14.5; log D89, D93, D94): the gate reads the kill
 switch before the ledger on every attempt, the step-6 policy caches its answer for about 1 s on
-a monotonic clock and fails closed, the step-8 counters answer `demo_paused` until slice 10, the
-startup checks name what is wrong, and a visitor that cannot be created builds nothing."""
+a monotonic clock and fails closed, the step-8 adapter turns a refusal of the daily counters into
+`rate_limited` and lets a store error raise, the startup checks name what is wrong, and a visitor
+that cannot be created builds nothing."""
 
 import threading
 from collections.abc import Callable
@@ -68,9 +69,32 @@ class Ledger:
         self.log.append(f"settle {ticket.reference} {usage}")
 
 
+class Store:
+    """The daily counters: `room` answers, `raises` fails, and every call is kept."""
+
+    def __init__(self, room: bool = True) -> None:
+        self.room, self.calls = room, list[tuple[object, ...]]()
+        self.raises: Exception | None = None
+
+    def _answer(self, *args: object) -> bool:
+        self.calls.append(args)
+        if self.raises is not None:
+            raise self.raises
+        return self.room
+
+    def count_create(self, session_hash: bytes, ip: str) -> bool:
+        return self._answer("create", session_hash, ip)
+
+    def count_turn(self, ip: str) -> bool:
+        return self._answer("turn", ip)
+
+
+COUNTERS = web_demo.Limits(Store())
+
+
 def policy(switch: Switch, ledger: Ledger) -> tuple[web_demo.Policy, Clock]:
     clock = Clock()
-    return web_demo.Policy(switch, ledger, REQUEST, web_demo.FAIL_CLOSED, monotonic=clock), clock
+    return web_demo.Policy(switch, ledger, REQUEST, COUNTERS, monotonic=clock), clock
 
 
 def test_the_gate_reads_the_switch_before_the_ledger_on_every_attempt() -> None:  # O5, S5.3
@@ -138,7 +162,7 @@ def test_a_slow_read_still_serves_the_waiters() -> None:  # log D96: the clock i
     clock, ledger = Clock(), Ledger()
     ledger.hold = True
     ledger.on_read = lambda: setattr(clock, "now", clock.now + 3 * web_demo.ADMIT_SECONDS)
-    found = web_demo.Policy(Switch(), ledger, REQUEST, web_demo.FAIL_CLOSED, monotonic=clock)
+    found = web_demo.Policy(Switch(), ledger, REQUEST, COUNTERS, monotonic=clock)
     answers: list[WebErrorCode | None] = []
     threads = [threading.Thread(target=lambda: answers.append(found.admit())) for _ in range(8)]
     for thread in threads:
@@ -149,12 +173,19 @@ def test_a_slow_read_still_serves_the_waiters() -> None:  # log D96: the clock i
     assert answers == [None] * 8 and ledger.reads == 1
 
 
-def test_the_counters_fail_closed_until_slice_10() -> None:  # log D94
-    found, _ = policy(Switch(), Ledger())
-    who = Visitor(b"s" * 32, "203.0.113.7")
-    assert (found.count_create(who), found.count_turn(who)) == (PAUSED, PAUSED)
-    assert web_demo.FAIL_CLOSED.count_create(who) is PAUSED
-    assert web_demo.FAIL_CLOSED.count_turn(who) is PAUSED
+def test_a_refusal_of_the_daily_counters_is_rate_limited() -> None:  # O3, log D94, D100
+    store, who = Store(), Visitor(b"s" * 32, "203.0.113.7")
+    found = web_demo.Limits(store)
+    assert (found.count_create(who), found.count_turn(who)) == (None, None)
+    store.room = False
+    limited = WebErrorCode.RATE_LIMITED
+    assert (found.count_create(who), found.count_turn(who)) == (limited, limited)
+    assert store.calls == [("create", b"s" * 32, "203.0.113.7"), ("turn", "203.0.113.7")] * 2
+    store.raises = RuntimeError("the store is down")  # the registry's `_ask`: `demo_paused`
+    with pytest.raises(RuntimeError):
+        found.count_create(who)
+    with pytest.raises(RuntimeError):
+        found.count_turn(who)
 
 
 def test_the_startup_checks_pass_for_el_hornero() -> None:

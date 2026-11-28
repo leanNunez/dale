@@ -1,5 +1,5 @@
 """Demo wiring for the web host (DD26, W14, O4, O5; log D89, D93, D94): `dale.apps.web` hands demo
-mode to `registry`, which builds a `DemoRegistry`, never an `InMemoryRegistry` (log D78).
+mode to `registry`, which builds a `DemoRegistry`, never an `InMemoryRegistry` (log D78, D100).
 
 - **Visitor backends** (W14, S14.3, S14.5). Each conversation's build creates a new visitor
   customer from the template and composes over it. A visitor that cannot be created raises
@@ -13,8 +13,9 @@ mode to `registry`, which builds a `DemoRegistry`, never an `InMemoryRegistry` (
   and today's spend leaves room for the reference request; any failure is `demo_paused`. The
   answer is kept for `ADMIT_SECONDS` on a monotonic clock, under a lock, so any number of
   requests and probes cost at most one read a second (log D93). The scheduler's liveness joins
-  it in slice 12a. Step 8 (`count_create`, `count_turn`) goes to `Counters`: until slice 10,
-  `FAIL_CLOSED` answers `demo_paused`, so this wiring creates no conversation (log D94).
+  it in slice 12a. Step 8 (`count_create`, `count_turn`) goes to `Counters`, in production
+  `Limits` over the daily SQL counters: a refusal is `rate_limited`, a store error `demo_paused`
+  (O3; log D94, D100).
 - **Startup** (S14.6, S4.8). `settings_error` refuses a company other than El Hornero (the
   reseed removes only its visitors), a model with no runtime price and a retention other than
   the notice's; `template` refuses a template that names no active customer.
@@ -32,6 +33,7 @@ import sqlalchemy as sa
 from dale.apps.compose import ChannelBackend, Verifier, compose_for
 from dale.apps.demo import settings as demo_settings
 from dale.apps.demo.control import SqlControl
+from dale.apps.demo.counters import SqlCounters
 from dale.apps.demo.ledger import SqlSpendLedger, reference_request
 from dale.apps.demo.prices import PRICES
 from dale.apps.demo.settings import DemoSettings
@@ -69,24 +71,34 @@ class Ledger(AttemptGate, Protocol):
 
 
 class Counters(Protocol):
-    """Step 8 of design §4 (DD37); slice 10's SQL counters."""
+    """Step 8 of design §4 (DD37): `Limits` over the SQL counters in production."""
 
     def count_create(self, visitor: Visitor) -> WebErrorCode | None: ...
 
     def count_turn(self, visitor: Visitor) -> WebErrorCode | None: ...
 
 
-class _FailClosed:
-    """No counter yet (slice 10): a limit that cannot be evaluated refuses (O3, log D94)."""
+class Store(Protocol):
+    """The daily counters (`dale.apps.demo.counters`): `True` counted, `False` at a limit."""
+
+    def count_create(self, session_hash: bytes, ip: str) -> bool: ...
+
+    def count_turn(self, ip: str) -> bool: ...
+
+
+class Limits:
+    """`Counters` over the daily counters: a refusal is `rate_limited`, and a store error raises,
+    which the registry answers with `demo_paused` (O3 S3.5; log D89, D100)."""
+
+    def __init__(self, store: Store) -> None:
+        self._store = store
 
     def count_create(self, visitor: Visitor) -> WebErrorCode | None:
-        return WebErrorCode.DEMO_PAUSED
+        counted = self._store.count_create(visitor.session_hash, visitor.client_ip)
+        return None if counted else WebErrorCode.RATE_LIMITED
 
     def count_turn(self, visitor: Visitor) -> WebErrorCode | None:
-        return WebErrorCode.DEMO_PAUSED
-
-
-FAIL_CLOSED: Final[Counters] = _FailClosed()
+        return None if self._store.count_turn(visitor.client_ip) else WebErrorCode.RATE_LIMITED
 
 
 class Gate:
@@ -202,17 +214,19 @@ def registry(
     clock: Clock,
     *,
     model: Callable[[AttemptGate], ModelPort] = live_model,
-    counters: Counters = FAIL_CLOSED,
+    counters: Counters | None = None,
     visitors: VisitorCustomers | None = None,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> DemoRegistry:
     """The demo registry for El Hornero. `who` is the template, resolved at startup: its company
-    name sets the reference request. `wrap` is the host's `WebBackend` over a composed one."""
+    name sets the reference request. `wrap` is the host's `WebBackend` over a composed one.
+    `counters` is the daily SQL counters unless a test passes its own."""
     switch = SqlControl(engine, clock)
     ledger = SqlSpendLedger(engine, demo.daily_cap_micros, clock, monotonic=monotonic)
     gate = Gate(switch, ledger)
     reference = reference_request(who.company_name)
-    policy = Policy(switch, ledger, reference, counters, monotonic=monotonic)
+    counted = Limits(SqlCounters(engine, demo, clock)) if counters is None else counters
+    policy = Policy(switch, ledger, reference, counted, monotonic=monotonic)
 
     composed = partial(compose_for, engine, clock=clock, verifier=verifier, channel="web")
 
