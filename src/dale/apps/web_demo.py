@@ -1,2 +1,203 @@
-"""Demo wiring for the web host (DD26): visitor backends, the attempt gate and the policy port.
-Empty until slice 9e; it exists now so import contract 13 names a real module."""
+"""Demo wiring for the web host (DD26, W14, O4, O5; log D89, D93, D94): `registry` builds the
+demo host's `DemoRegistry`, never an `InMemoryRegistry` (log D78); `dale.apps.web` hands demo
+mode to it in slice 9e2.
+
+- **Visitor backends** (W14, S14.3, S14.5). Each conversation's build creates a new visitor
+  customer from the template and composes over it. A visitor that cannot be created raises
+  `BackendUnavailableError` with its code: the envelope, no conversation, and no other
+  customer bound. The verifier's run scope is unchanged (R11).
+- **Gate** (O4, O5, DD27). Before every model attempt, retries included, the kill switch is
+  read (unreadable is paused) and then `SqlSpendLedger` reserves the worst case; a refusal
+  sends nothing and the turn ends as `model_unavailable` (log D15). It is read on every
+  attempt, never cached, so a pause between two calls of a turn stops the second (S5.3).
+- **Policy** (design §4 step 6). `admit` answers `demo_paused` unless the switch reads running
+  and today's spend leaves room for the reference request; any failure is `demo_paused`. The
+  answer is kept for `ADMIT_SECONDS` on a monotonic clock, under a lock, so any number of
+  requests and probes cost at most one read a second (log D93). The scheduler's liveness joins
+  it in slice 12a. Step 8 (`count_create`, `count_turn`) goes to `Counters`: until slice 10,
+  `FAIL_CLOSED` answers `demo_paused`, so this wiring creates no conversation (log D94).
+"""
+
+import logging
+import threading
+import time
+from collections.abc import Callable
+from functools import partial
+from typing import Final, Protocol
+
+import sqlalchemy as sa
+
+from dale.apps.compose import ChannelBackend, Verifier, compose_for
+from dale.apps.demo.control import SqlControl
+from dale.apps.demo.ledger import SqlSpendLedger, reference_request
+from dale.apps.demo.settings import DemoSettings
+from dale.brain.application.model_port import (
+    MODEL_SETTINGS,
+    AttemptGate,
+    AttemptTicket,
+    ModelPort,
+    ModelRequest,
+    ModelSettings,
+    Usage,
+)
+from dale.brain.infrastructure.anthropic_model import AnthropicModel
+from dale.channels.web.conversations import BackendUnavailableError, WebBackend
+from dale.channels.web.demo import Visitor
+from dale.channels.web.errors import WebErrorCode
+from dale.channels.web.registry import DemoRegistry
+from dale.erp_sim.infrastructure.facade import SqlVisitorCustomers
+from dale.erp_sim.infrastructure.seed.el_hornero import SLUG
+from dale.erp_sim.public import SessionCustomer, VisitorCustomers
+from dale.shared.clock import Clock
+from dale.shared.errors import Failure
+
+ADMIT_SECONDS: Final = 1.0  # how long the step-6 answer is kept (log D93)
+log = logging.getLogger(__name__)
+
+
+class Switch(Protocol):
+    def paused(self) -> bool: ...  # true when unreadable (SqlControl)
+
+
+class Ledger(AttemptGate, Protocol):
+    def has_room(self, settings: ModelSettings, request: ModelRequest) -> bool: ...
+
+
+class Counters(Protocol):
+    """Step 8 of design §4 (DD37); slice 10's SQL counters."""
+
+    def count_create(self, visitor: Visitor) -> WebErrorCode | None: ...
+
+    def count_turn(self, visitor: Visitor) -> WebErrorCode | None: ...
+
+
+class _FailClosed:
+    """No counter yet (slice 10): a limit that cannot be evaluated refuses (O3, log D94)."""
+
+    def count_create(self, visitor: Visitor) -> WebErrorCode | None:
+        return WebErrorCode.DEMO_PAUSED
+
+    def count_turn(self, visitor: Visitor) -> WebErrorCode | None:
+        return WebErrorCode.DEMO_PAUSED
+
+
+FAIL_CLOSED: Final[Counters] = _FailClosed()
+
+
+class Gate:
+    """The demo's `AttemptGate`: the kill switch, then the spend ledger, on every attempt."""
+
+    def __init__(self, switch: Switch, ledger: Ledger) -> None:
+        self._switch, self._ledger = switch, ledger
+
+    def admit(self, settings: ModelSettings, request: ModelRequest) -> AttemptTicket | None:
+        if self._switch.paused():
+            log.info("model attempt refused: the demo is paused")
+            return None
+        return self._ledger.admit(settings, request)
+
+    def settle(self, ticket: AttemptTicket, usage: Usage | None) -> None:
+        self._ledger.settle(ticket, usage)
+
+
+class Policy:
+    """The `DemoPolicy` of the web channel over the switch, the ledger and the counters."""
+
+    def __init__(
+        self,
+        switch: Switch,
+        ledger: Ledger,
+        reference: ModelRequest,
+        counters: Counters,
+        *,
+        settings: ModelSettings = MODEL_SETTINGS,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._switch, self._ledger, self._reference = switch, ledger, reference
+        self._counters, self._settings, self._monotonic = counters, settings, monotonic
+        self._lock = threading.Lock()
+        self._kept: tuple[float, WebErrorCode | None] | None = None  # when read, and the answer
+
+    def admit(self) -> WebErrorCode | None:
+        with self._lock:  # one read at a time, stamped after it: the others reuse its answer
+            if self._kept is None or self._monotonic() - self._kept[0] >= ADMIT_SECONDS:
+                answer = self._read()
+                self._kept = self._monotonic(), answer
+            return self._kept[1]
+
+    def _read(self) -> WebErrorCode | None:
+        try:  # the switch first: a paused demo reads no ledger
+            if self._switch.paused() or not self._ledger.has_room(self._settings, self._reference):
+                return WebErrorCode.DEMO_PAUSED
+        except Exception as error:  # fail closed (O4, O5)
+            log.warning("demo admit read failed: %s", type(error).__name__)
+            return WebErrorCode.DEMO_PAUSED
+        return None
+
+    def count_create(self, visitor: Visitor) -> WebErrorCode | None:
+        return self._counters.count_create(visitor)
+
+    def count_turn(self, visitor: Visitor) -> WebErrorCode | None:
+        return self._counters.count_turn(visitor)
+
+
+def visitor_backends(
+    visitors: VisitorCustomers,
+    company: str,
+    template_code: str,
+    compose: Callable[[SessionCustomer], WebBackend],
+) -> Callable[[], WebBackend]:
+    """A new visitor customer for each conversation, and no conversation without one (S14.5).
+    A second code conflict raises `VisitorCodeConflictError`: `internal_error`, no conversation
+    (log D32)."""
+
+    def build() -> WebBackend:
+        made = visitors.create_visitor(company, template_code)
+        if isinstance(made, Failure):
+            raise BackendUnavailableError(made.code)
+        return compose(made.value)
+
+    return build
+
+
+def live_model(gate: AttemptGate) -> ModelPort:
+    return AnthropicModel(gate=gate)
+
+
+def registry(
+    engine: sa.Engine,
+    demo: DemoSettings,
+    who: SessionCustomer,
+    wrap: Callable[[ChannelBackend], WebBackend],
+    verifier: Verifier,
+    turn_seconds: float,
+    clock: Clock,
+    *,
+    model: Callable[[AttemptGate], ModelPort] = live_model,
+    counters: Counters = FAIL_CLOSED,
+    visitors: VisitorCustomers | None = None,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> DemoRegistry:
+    """The demo registry for El Hornero. `who` is the template, resolved at startup: its company
+    name sets the reference request. `wrap` is the host's `WebBackend` over a composed one."""
+    switch = SqlControl(engine, clock)
+    ledger = SqlSpendLedger(engine, demo.daily_cap_micros, clock, monotonic=monotonic)
+    gate = Gate(switch, ledger)
+    reference = reference_request(who.company_name)
+    policy = Policy(switch, ledger, reference, counters, monotonic=monotonic)
+
+    composed = partial(compose_for, engine, clock=clock, verifier=verifier, channel="web")
+
+    def compose(visitor: SessionCustomer) -> WebBackend:
+        return wrap(composed(visitor, lambda: model(gate), turn_seconds=turn_seconds))
+
+    made = visitors or SqlVisitorCustomers(engine)
+    return DemoRegistry(
+        visitor_backends(made, SLUG, demo.template_customer, compose),
+        policy,
+        monotonic,
+        live=demo.live_conversations,
+        idle_ttl=demo.idle_ttl_minutes * 60.0,
+        concurrent_turns=demo.concurrent_turns,
+        conversation_turns=demo.conversation_turns,
+    )

@@ -80,10 +80,10 @@ In demo mode, before each model request the host MUST check that today's recorde
 
 ## O5. Kill switch
 
-In demo mode the host MUST read the control state before each turn, each conversation creation, each press and each model request. When it is paused, or cannot be read, the host MUST treat the demo as paused: new conversations, turns and presses get `demo_paused`, and an in-flight turn's next model request is not sent (the turn ends as in O4). A pause MUST take effect without a restart. `GET /health`, the contract and the page MUST stay served while paused. No HTTP route MAY change the control state.
+In demo mode the host MUST read the control state before each turn, each conversation creation, each press and each model request. When it is paused, or cannot be read, the host MUST treat the demo as paused: new conversations, turns and presses get `demo_paused`, and an in-flight turn's next model request is not sent (the turn ends as in O4). A pause MUST take effect without a restart. The control and spend answer read before a request is admitted MAY be up to 1 s old, so a turn or press admitted within 1 s of a pause, of a resume or of the control row becoming unreadable is judged on the old answer; a turn's model requests never use it (amended 2026-11-28, log D98). `GET /health`, the contract and the page MUST stay served while paused. No HTTP route MAY change the control state.
 
-- **S5.1 Pause** Given a running demo, when the operator pauses it, then the next turn request gets `demo_paused` and the model is not called.
-- **S5.2 Unreadable is paused (negative)** Given the control state cannot be read, when a turn or press is requested, then it gets `demo_paused` and nothing executes.
+- **S5.1 Pause** Given a running demo, when the operator pauses it, then the next turn or press admitted more than 1 s after the pause gets `demo_paused` and the model is not called; within that second a turn still sends no model request, because each attempt reads the switch uncached, and a press may still run (amended 2026-11-28, log D98).
+- **S5.2 Unreadable is paused (negative)** Given the control state cannot be read, when a turn or press is requested, then a turn or press admitted more than 1 s later gets `demo_paused` and nothing executes; within that second a turn sends no model request and a press may still run (amended 2026-11-28, log D98).
 - **S5.3 Mid-turn pause (negative)** Given a turn in flight, when the demo is paused before its next model request, then that request is not sent and no order is created.
 - **S5.4 No admin route (negative)** Given the route table, then no route reads or changes the control state.
 - **S5.5 Resume** Given a paused demo, when the operator resumes it, then the next turn is handled.
