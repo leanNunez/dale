@@ -1,4 +1,4 @@
-"""The demo registry (W17 S17.3, S17.4; O2 S2.2; DD43; log D66, D72, D77, D79-D83): a live cap,
+"""The demo registry (W17 S17.3, S17.4; O2 S2.2; DD43; log D66, D72, D77, D79-D85): a live cap,
 an idle TTL on a fake clock, ownership by session hash only, one conversation per session,
 tombstones that answer `demo_reset` to their owner, and one mutex that is never held while a
 conversation is lent or a backend is built."""
@@ -88,6 +88,14 @@ def created(registry: DemoRegistry, who: Visitor) -> WebConversation:
 def lent(registry: DemoRegistry, conversation_id: UUID, who: Visitor | None) -> object:
     with registry.using(conversation_id, who) as found:
         return found
+
+
+def reset(registry: DemoRegistry) -> None:
+    """The registry side of the nightly reset (O11): drain, end every conversation, reopen."""
+    registry.begin_drain()
+    assert registry.wait_idle(0)
+    registry.end_all()
+    registry.reopen()
 
 
 def on_thread[T](run: Callable[[], T]) -> T:
@@ -284,7 +292,7 @@ def test_the_press_wait_reaches_the_conversations_press_locks() -> None:
 def test_a_reset_leaves_tombstones_that_answer_demo_reset_to_their_owner() -> None:
     registry = demo()
     talk, other = created(registry, A), created(registry, B)
-    registry.end_all()
+    reset(registry)
     assert registry.live() == 0
     assert lent(registry, talk.id, A) is WebErrorCode.DEMO_RESET
     assert lent(registry, other.id, B) is WebErrorCode.DEMO_RESET
@@ -299,10 +307,10 @@ def test_tombstones_keep_the_newest_ten_thousand() -> None:
     ended: list[UUID] = []
     for _ in range(TOMBSTONES // 10):
         ended += [created(registry, visitor(n)).id for n in range(10)]
-        registry.end_all()
+        reset(registry)
     assert lent(registry, ended[0], visitor(0)) is WebErrorCode.DEMO_RESET
     newest = created(registry, visitor(0)).id
-    registry.end_all()
+    reset(registry)
     assert lent(registry, ended[0], visitor(0)) is NOT_FOUND  # the oldest went first
     assert lent(registry, ended[1], visitor(1)) is WebErrorCode.DEMO_RESET
     assert lent(registry, newest, visitor(0)) is WebErrorCode.DEMO_RESET
@@ -316,7 +324,9 @@ def test_a_lent_conversation_holds_no_mutex() -> None:  # deadlock with the conv
         other = on_thread(lambda: created(registry, B))
         assert on_thread(lambda: lent(registry, other.id, B)) is other
         on_thread(registry.sweep)
-        on_thread(registry.end_all)
+        on_thread(registry.begin_drain)
+        assert on_thread(lambda: registry.wait_idle(0)) is False
+        on_thread(registry.reopen)
 
 
 def test_a_slow_build_holds_no_mutex_and_keeps_its_slot() -> None:
