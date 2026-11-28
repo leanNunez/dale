@@ -12,8 +12,9 @@ Lock order, fixed: a press takes (1) the press lock of its proposal id, waiting 
 `PRESS_WAIT` seconds, then (2) the conversation lock without waiting. A turn and a cancel
 take only (2). No path holds (2) while it takes (1), and no request waits for (2), so no
 request can wait on another in a cycle; `withdraw` waits for (2) holding nothing else (B66). A
-demo turn's `admit` hook runs under (2) and takes its turn slot without waiting (log D78).
-`PressLocks` holds its own mutex only around its table.
+demo turn's `admit` hook runs under (2) and takes its turn slot without waiting (log D78); a demo
+press's `counted` hook runs before (1), holding nothing (log D119). `PressLocks` holds its own
+mutex only around its table.
 """
 
 import threading
@@ -62,6 +63,7 @@ WAITERS: Final = 1  # presses that may wait for a running press of the same prop
 type Code = WebErrorCode | ErrorCode
 type Payload = ShownEvent | ToolCalled | VerdictIssued
 type Admit = Callable[[], AbstractContextManager[Code | None]]  # a turn's checks (log D78)
+type Counted = Callable[[], Code | None]  # a press's count: `None` lets it on (log D119)
 WRAPPERS: Final[dict[type, Callable[..., WebEvent]]] = {
     AssistantText: AssistantTextEvent,
     ProposalSummary: ProposalSummaryEvent,
@@ -185,8 +187,10 @@ class PressLocks:
 class WebConversation:
     """`admit`, when given, runs each turn's checks under the conversation lock and before the
     backend: it yields `None` to let the turn on or the code that answers it, and its exit
-    releases what it took. Demo mode installs it (`DemoRegistry`); local mode and presses have
-    none (log D78)."""
+    releases what it took. `counted`, when given, counts each press before anything of it runs,
+    a replay included, and answers the code that refuses it; with it, a press refused before the
+    brain runs no verifier (W13 in demo mode). Demo mode installs both (`DemoRegistry`); local
+    mode has neither (log D78, D119, D120)."""
 
     def __init__(
         self,
@@ -194,8 +198,14 @@ class WebConversation:
         backend: WebBackend,
         presses: PressLocks | None = None,
         admit: Admit | None = None,
+        counted: Counted | None = None,
     ) -> None:
-        self.id, self._backend, self._admit = conversation_id, backend, admit
+        self.id, self._backend, self._admit, self._counted = (
+            conversation_id,
+            backend,
+            admit,
+            counted,
+        )
         self.transcript: list[ShownEvent] = []  # only shown events: what the verifier judges
         self.pending = Pending()
         self._summaries: set[UUID] = set()  # ids shown in a ProposalSummary
@@ -211,7 +221,7 @@ class WebConversation:
         `OrderConfirmed` was shown (W13). A raised turn shows nothing and keeps `Pending`."""
         with self._exclusive() as free, self._checked(free) as refused:  # the lock, then the hook
             if not free:
-                return self._busy()
+                return self._refused()
             if refused is not None:  # the answer, never `turn_failed`; no backend call
                 return self._finish([], refused)
             result = step("turn", lambda: self._backend.take_turn(said))
@@ -230,15 +240,18 @@ class WebConversation:
     def press(self, proposal_id: UUID) -> Reply:
         """Steps 1 and 2 of the press, in the fixed lock order (module docstring). A press that
         waited on a running press of the same id gets that press's reply, whatever its outcome;
-        a later press of a settled id gets the settled reply. Both are replays (`_replay`)."""
+        a later press of a settled id gets the settled reply. Both are replays (`_replay`). A
+        press `counted` refuses gets its code before step 1: no lock, replay, brain or verifier."""
+        if self._counted is not None and (refused := self._counted()) is not None:
+            return self._refused(refused)
         with self._presses.held(proposal_id) as entry:
             if entry is None:  # 1: a press already waits for this id, or the wait ran out
-                return self._busy()
+                return self._refused()
             if (reply := entry.take() or self._settled.get(proposal_id)) is not None:
                 return self._replay(reply)  # 1: no brain call, so one order (S7.1)
             with self._exclusive() as free:  # 2
                 if not free:
-                    return self._busy()
+                    return self._refused()
                 reply = self._press(proposal_id)
             self._presses.share(entry, reply)
             return reply
@@ -247,13 +260,17 @@ class WebConversation:
         """Steps 3 to 6. Only the pending id reaches the brain: any other id, one shown confirmed
         included, gets a notice (B50); a settled id was replayed before this. The gate's notices
         are the channel's, like the terminal's: they do not enter the transcript and leave
-        `Pending` alone (S6.4, S7.2, S7.3, S7.6)."""
+        `Pending` alone (S6.4, S7.2, S7.3, S7.6). The notice comes with a verdict in local mode
+        (W13 S13.2) and alone in demo mode, where nothing reached the brain (log D120): the branch
+        follows `counted`, so a registry that installs it opts out of that W13 verdict."""
         if proposal_id != self.pending.proposal_id:
             code = ErrorCode.PROPOSAL_NOT_FOUND
             if proposal_id in self._summaries or proposal_id in self._confirmed:
                 code = ErrorCode.PROPOSAL_NOT_PENDING
-            notice = self._event(SystemNotice(code, message_for(code)))
-            return self._finish([notice, self._verify(None)], code)
+            events = [self._event(SystemNotice(code, message_for(code)))]
+            if self._counted is None:  # local mode: no press runs without a verdict
+                events.append(self._verify(None))
+            return self._finish(events, code)
         press = KeyPress(Key.DALE, ProposalId(proposal_id))
         outcome = step("confirm", lambda: self._backend.confirm(press))
         if outcome is None:  # 4: unknown, so nothing shown and the pending id kept (B53)
@@ -272,7 +289,7 @@ class WebConversation:
         prepared in the database; the gate now answers `proposal_not_pending` (S7.6)."""
         with self._exclusive() as free:
             if not free:
-                return self._busy()
+                return self._refused()
             if proposal_id == self.pending.proposal_id:
                 self.pending.after_press(KeyPress(Key.CANCEL), None)
             return self._finish([], None)
@@ -331,14 +348,14 @@ class WebConversation:
         return WRAPPERS[type(data)](seq=self._seq, conversation_id=self.id, data=data)
 
     def _finish(self, events: Sequence[WebEvent], code: Code | None) -> Reply:
-        """Built under the lock; what a busy reply reports is published only here."""
+        """Built under the lock; what a refused reply reports is published only here."""
         reply = _reply(self.id, self._seq, events, self.pending.proposal_id, code)
         self._published = (self._seq, self.pending.proposal_id)
         return reply
 
-    def _busy(self) -> Reply:
+    def _refused(self, code: Code = WebErrorCode.CONVERSATION_BUSY) -> Reply:
         seq, pending = self._published  # one consistent pair, never a request half done
-        return _reply(self.id, seq, (), pending, WebErrorCode.CONVERSATION_BUSY)
+        return _reply(self.id, seq, (), pending, code)
 
 
 def _reply(

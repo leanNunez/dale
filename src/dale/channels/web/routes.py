@@ -47,7 +47,12 @@ from dale.shared.customer_input import CustomerText
 from dale.shared.failure_log import fail_closed
 
 CONVERSATION = "/v1/conversations/{conversation_id}"
-REFUSED = (WebErrorCode.RATE_LIMITED, WebErrorCode.DEMO_BUSY, WebErrorCode.CONVERSATION_BUSY)
+REFUSED = (  # the limits' codes: no transcript row (log D102, D111)
+    WebErrorCode.RATE_LIMITED,
+    WebErrorCode.DEMO_BUSY,
+    WebErrorCode.CONVERSATION_BUSY,
+    WebErrorCode.DEMO_PAUSED,
+)
 log = logging.getLogger(__name__)
 
 

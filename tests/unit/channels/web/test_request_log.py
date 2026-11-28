@@ -79,8 +79,10 @@ def test_each_v1_request_logs_one_line_with_no_text_address_or_agent(
             Policy(),
             live=10,
             idle_ttl=1800.0,
+            lifetime=7200.0,
             concurrent_turns=4,
             conversation_turns=20,
+            conversation_presses=20,
         )
     )
     sent = {**SENT, "user-agent": AGENT}

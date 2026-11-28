@@ -54,6 +54,7 @@ from tests.unit.channels.web.fakes import (
     said,
     visitor,
 )
+from tests.unit.channels.web.fakes import OTHER as ELSE
 
 PAUSED, LIMITED = WebErrorCode.DEMO_PAUSED, WebErrorCode.RATE_LIMITED
 OTHER = {**SENT, "cookie": f"{COOKIE}={'B' * 42}A"}  # another session's canonical token
@@ -85,7 +86,14 @@ def logged(live: int = 1) -> tuple[Policy, Factory, DemoRegistry]:
         policy,
         factory,
         DemoRegistry(
-            build, policy, live=live, idle_ttl=1800.0, concurrent_turns=4, conversation_turns=20
+            build,
+            policy,
+            live=live,
+            idle_ttl=1800.0,
+            lifetime=7200.0,
+            concurrent_turns=4,
+            conversation_turns=20,
+            conversation_presses=20,
         ),
     )
 
@@ -257,8 +265,10 @@ def test_a_paused_demo_refuses_a_turn_and_a_press_on_the_route() -> None:  # S5.
             policy,
             live=10,
             idle_ttl=1800.0,
+            lifetime=7200.0,
             concurrent_turns=4,
             conversation_turns=20,
+            conversation_presses=20,
         )
     )
     talk = start(client).json()["conversation_id"]
@@ -278,8 +288,10 @@ def test_another_sessions_turn_and_press_are_not_found() -> None:  # S2.2
             Policy(),
             live=10,
             idle_ttl=1800.0,
+            lifetime=7200.0,
             concurrent_turns=4,
             conversation_turns=20,
+            conversation_presses=20,
         )
     )
     talk = start(client).json()["conversation_id"]
@@ -297,7 +309,14 @@ def test_only_the_create_route_reads_the_mode_and_none_reads_the_control_state()
         lambda: True,
         None,
         DemoRegistry(
-            Factory(), Policy(), live=10, idle_ttl=1800.0, concurrent_turns=4, conversation_turns=20
+            Factory(),
+            Policy(),
+            live=10,
+            idle_ttl=1800.0,
+            lifetime=7200.0,
+            concurrent_turns=4,
+            conversation_turns=20,
+            conversation_presses=20,
         ),
         NOTICE,
     )
@@ -317,7 +336,14 @@ def test_only_the_create_route_reads_the_mode_and_none_reads_the_control_state()
         lambda: True,
         None,
         DemoRegistry(
-            Factory(), Policy(), live=10, idle_ttl=1800.0, concurrent_turns=4, conversation_turns=20
+            Factory(),
+            Policy(),
+            live=10,
+            idle_ttl=1800.0,
+            lifetime=7200.0,
+            concurrent_turns=4,
+            conversation_turns=20,
+            conversation_presses=20,
         ),
     )
     create = next(r for r in local.routes if isinstance(r, APIRoute) and r.name == "create")
@@ -349,8 +375,10 @@ def turns(
         policy,
         live=10,
         idle_ttl=1800.0,
+        lifetime=7200.0,
         concurrent_turns=concurrent,
         conversation_turns=limit,
+        conversation_presses=20,
     )
 
 
@@ -543,11 +571,16 @@ def say(client: TestClient, path: str) -> tuple[int, str | None]:
 
 @pytest.mark.parametrize(
     ("limit", "concurrent", "by_ip", "code"),
-    [(0, 4, None, "rate_limited"), (20, 4, LIMITED, "rate_limited"), (20, 0, None, "demo_busy")],
+    [
+        (0, 4, None, "rate_limited"),
+        (20, 4, LIMITED, "rate_limited"),
+        (20, 0, None, "demo_busy"),
+        (20, 4, OSError(), "demo_paused"),  # O9 S9.8 (log D111)
+    ],
 )
 def test_a_turn_the_registry_refuses_leaves_no_transcript_row(
-    limit: int, concurrent: int, by_ip: WebErrorCode | None, code: str
-) -> None:  # the turn limit, the address limit, no free slot (log D102)
+    limit: int, concurrent: int, by_ip: WebErrorCode | Exception | None, code: str
+) -> None:  # the turn limit, the address limit, no free slot, a counter store error (log D102)
     policy = Policy()
     policy.turns = by_ip
     _, sink, client, path = sunk(policy, 0, concurrent, limit)
@@ -577,3 +610,29 @@ def test_an_exception_that_escapes_the_turn_leaves_the_text_and_internal_error(
     _, sink, client, path = sunk(Policy())
     assert say(client, path) == (500, "internal_error")
     assert written(sink) == [("quiero yerba", [], "internal_error")]  # the code, not the text
+
+
+def test_a_press_past_the_cap_answers_429_runs_nothing_and_writes_no_row() -> None:  # S3.8
+    backend, sink = FakeBackend([said([SUMMARY])], [DONE]), Mock()
+    registry = DemoRegistry(
+        lambda: backend,
+        Policy(),
+        live=10,
+        idle_ttl=1800.0,
+        lifetime=7200.0,
+        concurrent_turns=4,
+        conversation_turns=20,
+        conversation_presses=2,
+    )
+    client = served(registry, sink)
+    talk = f"/v1/conversations/{start(client).json()['conversation_id']}"
+    assert client.post(f"{talk}/messages", headers=SENT, json=BODY["messages"]).status_code == 200
+    unknown = {"proposal_id": str(ELSE)}
+    sent = [client.post(f"{talk}/confirm", headers=SENT, json=b) for b in (unknown, unknown)]
+    third = client.post(f"{talk}/confirm", headers=SENT, json=BODY["confirm"])  # the pending id
+    assert [answer(r)[1] for r in sent] == ["proposal_not_found"] * 2
+    assert answer(third) == (429, "rate_limited") and third.json()["events"] == []
+    assert (backend.pressed, backend.verified) == ([], [])  # no confirm, no verifier (W13)
+    assert [(t, e) for t, e, _ in written(sink)] == [("hola", ["ProposalSummary"])] + [
+        (None, ["SystemNotice"])
+    ] * 2  # the turn and the two presses; the refused one writes nothing (D102)

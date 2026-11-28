@@ -13,6 +13,8 @@ from dale.channels.web.conversations import (
     BackendUnavailableError,
     Code,
     ConversationRegistry,
+    InMemoryRegistry,
+    Reply,
     WebConversation,
 )
 from dale.channels.web.demo import Visitor
@@ -26,6 +28,7 @@ from tests.unit.channels.web.fakes import (
     HELLO,
     MINUTE,
     NOT_FOUND,
+    OTHER,
     PID,
     SUMMARY,
     WAIT,
@@ -43,6 +46,7 @@ from tests.unit.channels.web.fakes import (
     on_thread,
     reset,
     said,
+    types,
     visitor,
 )
 
@@ -63,7 +67,7 @@ def test_idle_29_minutes_is_live_and_30_is_not_found_and_frees_the_slot() -> Non
     talk = created(registry, A)
     clock.now += 29 * MINUTE
     assert registry.create(B) is WebErrorCode.DEMO_BUSY
-    assert lent(registry, talk.id, A) is talk  # a request: idle counts again from here
+    assert code(pressed(registry, talk, OTHER)) == "proposal_not_found"  # idle counts from here
     clock.now += 30 * MINUTE
     assert isinstance(registry.create(B), WebConversation)
     assert lent(registry, talk.id, A) is NOT_FOUND
@@ -79,9 +83,10 @@ def test_an_idle_id_is_not_found_with_no_create_in_between() -> None:  # S17.4
 
 def test_idle_counts_from_the_end_of_the_last_request() -> None:
     clock = Clock()
-    registry = demo(clock=clock)
+    registry = demo(clock=clock, factory=lambda: FakeBackend([said([HELLO])]))
     talk = created(registry, A)
     with registry.using(talk.id, A):
+        talk.turn(CustomerText("hola"))  # admitted: it touches as it ends (log D123)
         clock.now += 10 * MINUTE  # a long turn
     clock.now += 29 * MINUTE
     assert lent(registry, talk.id, A) is talk
@@ -92,7 +97,8 @@ def test_the_sweep_ends_idle_conversations_on_its_own() -> None:  # for the sche
     registry = demo(clock=clock)
     old, fresh = created(registry, A), created(registry, B)
     clock.now += 15 * MINUTE
-    assert lent(registry, fresh.id, B) is fresh
+    with registry.using(fresh.id, B):
+        fresh.press(OTHER)  # admitted: it touches (log D123)
     clock.now += 15 * MINUTE
     registry.sweep()
     assert registry.live() == 1
@@ -105,7 +111,7 @@ def test_another_sessions_id_is_not_found_and_keeps_nothing_alive() -> None:  # 
     talk = created(registry, A)
     clock.now += 20 * MINUTE
     assert lent(registry, talk.id, B) is NOT_FOUND  # lends nothing, so nothing runs
-    assert lent(registry, talk.id, A) is talk
+    pressed(registry, talk, OTHER)
     clock.now += 20 * MINUTE
     assert lent(registry, talk.id, B) is NOT_FOUND  # a probe is no request of the owner
     clock.now += 10 * MINUTE
@@ -118,10 +124,38 @@ def test_a_conversation_lent_at_29_minutes_stays_live_while_its_request_runs() -
     talk = created(registry, A)
     clock.now += 29 * MINUTE
     with registry.using(talk.id, A) as found:
-        assert found is talk
+        assert found is talk and code(talk.press(OTHER)) == "proposal_not_found"
         clock.now += 2 * MINUTE  # 31 minutes since the create, 2 since the lend
-        assert registry.create(B) is WebErrorCode.DEMO_BUSY  # the lend touched it
+        assert registry.create(B) is WebErrorCode.DEMO_BUSY  # in flight: not swept (S17.5)
     assert lent(registry, talk.id, A) is talk
+
+
+@pytest.mark.parametrize(  # past the press cap, refused by its daily counter, a cancel (D123)
+    ("call", "arg"), [("press", OTHER), ("turn", CustomerText("hola")), ("cancel", PID)]
+)
+def test_refused_requests_29_minutes_apart_keep_nothing_alive(call: str, arg: object) -> None:
+    clock, policy = Clock(), Policy()
+    policy.turns = WebErrorCode.RATE_LIMITED
+    registry = demo(clock=clock, policy=policy, presses=0)
+    talk, seen = created(registry, A), list[object]()
+    for _ in range(48):  # a day of them, as in the review's probe
+        clock.now += 29 * MINUTE
+        with registry.using(talk.id, A) as found:
+            seen.append(code(getattr(talk, call)(arg)) if found is talk else found)
+    assert seen[0] in ("rate_limited", None) and seen[1:] == [NOT_FOUND] * 47
+
+
+def test_the_lifetime_ends_a_busy_conversation_once_nothing_is_in_flight() -> None:  # D123
+    clock = Clock()
+    registry = demo(live=1, clock=clock)
+    talk = created(registry, A)
+    for _ in range(5):  # each admitted press touches it: 100 minutes, past three idle TTLs
+        clock.now += 20 * MINUTE
+        assert code(pressed(registry, talk, OTHER)) == "proposal_not_found"
+    with registry.using(talk.id, A):
+        clock.now += 20 * MINUTE  # its lifetime, 120 minutes, while a request runs
+        assert registry.create(B) is WebErrorCode.DEMO_BUSY and code(talk.press(OTHER))  # S17.5
+    assert lent(registry, talk.id, A) is NOT_FOUND  # touched as it ended, ended all the same
 
 
 def test_live_does_not_count_an_expired_conversation() -> None:  # status reads it
@@ -220,8 +254,10 @@ def test_the_press_wait_reaches_the_conversations_press_locks() -> None:
         press_wait=0.05,
         live=10,
         idle_ttl=1800.0,
+        lifetime=7200.0,
         concurrent_turns=4,
         conversation_turns=20,
+        conversation_presses=20,
     )
     talk = created(registry, A)
     with registry.using(talk.id, A):  # a turn needs its requester (log D91)
@@ -318,3 +354,74 @@ def test_concurrent_creates_never_pass_the_cap() -> None:
     assert sum(isinstance(r, WebConversation) for r in results) == 10
     assert results.count(WebErrorCode.DEMO_BUSY) == 10
     assert factory.built == 10 and registry.live() == 10
+
+
+# The press count (O3 S3.8, S3.9; W13 S13.4; log D111, D119, D120), on slice P.
+
+
+def pending(presses: int = 2) -> tuple[FakeBackend, DemoRegistry, WebConversation]:
+    """A conversation whose turn showed `SUMMARY`, so `PID` is pending."""
+    backend = FakeBackend([said([SUMMARY])], [DONE])
+    registry = demo(factory=lambda: backend, presses=presses)
+    talk = created(registry, A)
+    with registry.using(talk.id, A):  # a turn needs its requester (log D91)
+        assert talk.turn(CustomerText("quiero yerba")).status == 200
+    return backend, registry, talk
+
+
+def pressed(registry: DemoRegistry, talk: WebConversation, proposal: UUID) -> Reply:
+    with registry.using(talk.id, A) as found:
+        assert found is talk
+        return talk.press(proposal)
+
+
+def test_a_press_past_the_cap_is_rate_limited_and_reaches_no_backend() -> None:  # S3.8
+    backend, registry, talk = pending()
+    assert [code(pressed(registry, talk, OTHER)) for _ in range(2)] == ["proposal_not_found"] * 2
+    third = pressed(registry, talk, PID)  # the pending id: it would confirm and verify
+    assert (third.status, code(third), third.envelope.events) == (429, "rate_limited", ())
+    assert (backend.pressed, backend.verified) == ([], [])
+    assert third.envelope.pending_proposal_id == PID  # nothing changed
+    assert code(pressed(registry, talk, PID)) == "rate_limited"  # and it stays refused
+
+
+def test_a_replayed_press_counts() -> None:  # S3.8: every press counts
+    backend, registry, talk = pending()
+    first, replay = pressed(registry, talk, PID), pressed(registry, talk, PID)
+    assert types(first) == ["OrderConfirmed", "VerdictIssued"] and replay.envelope == first.envelope
+    assert code(pressed(registry, talk, PID)) == "rate_limited"
+    assert len(backend.pressed) == len(backend.verified) == 1
+
+
+def test_the_press_cap_is_per_conversation() -> None:
+    _, registry, talk = pending(presses=1)
+    other = created(registry, B)
+    assert code(pressed(registry, talk, OTHER)) == "proposal_not_found"
+    with registry.using(other.id, B):
+        assert code(other.press(OTHER)) == "proposal_not_found"  # its own count
+    assert code(pressed(registry, talk, OTHER)) == "rate_limited"
+
+
+def test_a_press_runs_with_the_mutex_free_once_counted() -> None:  # the count's hold is short
+    backend, registry, talk = pending()
+    backend.hold = True
+    running = Running(lambda: pressed(registry, talk, PID))
+    try:
+        assert backend.entered.wait(WAIT)
+        assert on_thread(lambda: created(registry, B)).id != talk.id
+    finally:
+        backend.release.set()
+    assert types(running.done()) == ["OrderConfirmed", "VerdictIssued"]
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_a_demo_press_of_an_id_not_pending_runs_no_verifier(cancelled: bool) -> None:  # S3.9
+    backend, registry, talk = pending()
+    if cancelled:  # shown, then cancelled on the page: no longer pending (S7.6)
+        talk.cancel(PID)
+    reply = pressed(registry, talk, PID if cancelled else OTHER)
+    expected = "proposal_not_pending" if cancelled else "proposal_not_found"
+    assert (code(reply), types(reply)) == (expected, ["SystemNotice"])  # W13 S13.4
+    assert (backend.pressed, backend.verified) == ([], [])
+    local = InMemoryRegistry(lambda: FakeBackend()).create()  # local mode keeps S13.2
+    assert types(local.press(OTHER)) == ["SystemNotice", "VerdictIssued"]

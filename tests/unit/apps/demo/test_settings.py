@@ -34,10 +34,13 @@ def test_every_setting_has_its_default() -> None:
         "live_conversations": 10,
         "session_conversations_per_day": 3,
         "conversation_turns": 20,
+        "conversation_presses": 20,  # log D111
         "ip_turns_per_day": 60,
-        "ip_conversations_per_day": 10,  # log D17
+        "ip_conversations_per_day": 4,  # log D111: below the live cap of 10 (was 10, D17)
         "idle_ttl_minutes": 30,
+        "conversation_lifetime_minutes": 120,  # log D123
         "retention_days": 30,  # log D8
+        "transcript_events": 500,  # log D111
     }
 
 

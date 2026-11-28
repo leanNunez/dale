@@ -21,10 +21,13 @@ COUNTS = {  # field: (variable, default, maximum), each a whole number from 1
     "live_conversations": (f"{P}LIVE_CONVERSATIONS", 10, MAX_COUNT),
     "session_conversations_per_day": (f"{P}SESSION_CONVERSATIONS_PER_DAY", 3, MAX_COUNT),
     "conversation_turns": (f"{P}CONVERSATION_TURNS", 20, MAX_COUNT),
+    "conversation_presses": (f"{P}CONVERSATION_PRESSES", 20, MAX_COUNT),  # log D111
     "ip_turns_per_day": (f"{P}IP_TURNS_PER_DAY", 60, MAX_COUNT),
-    "ip_conversations_per_day": (f"{P}IP_CONVERSATIONS_PER_DAY", 10, MAX_COUNT),
+    "ip_conversations_per_day": (f"{P}IP_CONVERSATIONS_PER_DAY", 4, MAX_COUNT),  # log D111
     "idle_ttl_minutes": (f"{P}IDLE_TTL_MINUTES", 30, MAX_COUNT),
+    "conversation_lifetime_minutes": (f"{P}CONVERSATION_LIFETIME_MINUTES", 120, MAX_COUNT),  # D123
     "retention_days": (f"{P}RETENTION_DAYS", 30, MAX_RETENTION),
+    "transcript_events": (f"{P}TRANSCRIPT_EVENTS", 500, MAX_COUNT),  # per conversation (log D111)
 }
 DEFAULT_CAP, DEFAULT_RESET_AT, DEFAULT_DRAIN = "0.50", "04:00", "240"  # log D6, D11, D23
 MIN_SECRET = 32  # characters
@@ -49,10 +52,13 @@ class DemoSettings:
     live_conversations: int
     session_conversations_per_day: int
     conversation_turns: int
+    conversation_presses: int
     ip_turns_per_day: int
     ip_conversations_per_day: int
     idle_ttl_minutes: int
+    conversation_lifetime_minutes: int
     retention_days: int
+    transcript_events: int
 
 
 def drain_floor(turn_seconds: float, press_wait: float) -> float:

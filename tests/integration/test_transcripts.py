@@ -6,7 +6,10 @@ import base64
 import json
 import logging
 import re
+import subprocess
+from dataclasses import replace
 from typing import Any
+from uuid import uuid4
 
 import httpx2 as httpx
 import pytest
@@ -19,7 +22,6 @@ from dale.apps.demo.control import SqlControl
 from dale.apps.demo.prices import PRICES
 from dale.apps.demo.spend import cost_micros
 from dale.apps.demo.tables import TOKENS, transcript, transcript_event
-from dale.apps.demo.transcripts import SqlTranscripts
 from dale.brain.application.model_port import MODEL_SETTINGS, Usage
 from dale.brain.infrastructure import tables as brain
 from dale.channels.web.demo import NOTICE
@@ -28,15 +30,20 @@ from dale.shared.clock import FrozenClock
 from tests.integration.test_proposals import NOW
 from tests.integration.test_web_confirm import SHOP
 from tests.integration.test_web_demo import (
+    DEMO,
     HELLO,
     SECRET,
     SESSIONS,
     SITE,
     Client,
     Host,
+    answer,
     demo_db,
     host,
+    opened,
     post,
+    press,
+    say,
 )
 
 pytestmark = pytest.mark.integration
@@ -47,8 +54,8 @@ UUIDS = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 _ = demo_db  # the fixture, imported for pytest
 
 
-def sink(db: Engine) -> web_demo.Transcripts:
-    return web_demo.Transcripts(SqlTranscripts(db, FrozenClock(NOW)))
+def sink(db: Engine, events: int = DEMO.transcript_events) -> web_demo.Transcripts:
+    return web_demo.transcripts(db, replace(DEMO, transcript_events=events), FrozenClock(NOW))
 
 
 def call(h: Host, path: str, body: Any) -> httpx.Response:
@@ -135,3 +142,43 @@ def test_a_failing_sink_leaves_every_reply_unchanged_and_is_counted(
     assert MARK not in caplog.text and IP not in caplog.text
     with demo_db.connect() as conn:  # only the first host's conversation was saved
         assert conn.execute(sa.select(sa.func.count()).select_from(transcript)).scalar_one() == 1
+
+
+def test_writes_stop_at_the_event_cap_and_the_replies_do_not_change(demo_db: Engine) -> None:
+    """O9 S9.7 (log D111, D123): with a cap of 5, a turn of 3 rows (the text, the reply and its
+    usage) is saved, the next would pass the cap, so it and every later one are refused and
+    counted as full; the replies are as sent, and another conversation still writes."""
+    capped = sink(demo_db, events=5)
+    h = host(demo_db, Client(HELLO), Client(HELLO), transcripts=capped)
+    talks = [opened(h, 0), opened(h, 1)]
+    replies = [say(h, talks[0], f"hola {n}") for n in range(3)] + [say(h, talks[1], "hola", 1)]
+    assert [(r.status_code, r.json()["error"]) for r in replies] == [(200, None)] * 4
+    assert [[e["type"] for e in r.json()["events"]] for r in replies] == [["AssistantText"]] * 4
+    assert [len(saved(demo_db, talk)[1]) for talk in talks] == [3, 3]
+    assert saved(demo_db, talks[0])[1][0] == ("customer_text", {"text": "hola 0"})
+    assert (capped.full, capped.failures) == (2, 0)  # the first's second and third turns
+
+
+def test_a_21st_press_spawns_no_verifier_and_writes_no_row(
+    demo_db: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:  # O3 S3.8, S3.9 through the host, with the real verifier process (log D111)
+    spawned: list[object] = []
+    run = subprocess.run
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        spawned.append(args)
+        return run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", counted)
+    h = host(demo_db, Client(*SHOP, HELLO), transcripts=sink(demo_db))
+    talk = opened(h)
+    pid = say(h, talk, TEXT).json()["pending_proposal_id"]
+    stray = press(h, talk, str(uuid4()))  # not pending: its notice, no verdict, no process
+    assert [e["type"] for e in stray.json()["events"]] == ["SystemNotice"] and spawned == []
+    pressed = [press(h, talk, pid) for _ in range(19)]  # one confirm, then 18 replays
+    assert {r.json()["events"][-1]["data"]["verdict"] for r in pressed} == {"verified"}
+    assert len(spawned) == 1
+    rows = len(saved(demo_db, talk)[1])
+    refused = press(h, talk, pid)  # the 21st press of the conversation
+    assert answer(refused) == (429, "rate_limited") and refused.json()["events"] == []
+    assert len(spawned) == 1 and len(saved(demo_db, talk)[1]) == rows

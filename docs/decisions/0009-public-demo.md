@@ -58,3 +58,10 @@ D8, D9, D11, D15, D17 and D19. Cookie sessions and CSRF are in
   `status` and resumes it. That costs availability, not integrity, and is the intended side of the
   trade.
 - Local mode is unchanged, so the v0.2 tests keep passing as they are.
+
+## Notes
+
+- 2026-11-28 (`v03-demo` log D111): conversations per IP per day default to 4, not 10. At 10 the
+  limit equalled the live cap, so one address could hold every live slot. The same slice adds two
+  settings, 20 presses per conversation and 500 transcript events per conversation, and `status`
+  exits 4 when the demo is paused or the host is not reporting.

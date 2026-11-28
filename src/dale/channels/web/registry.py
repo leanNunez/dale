@@ -8,6 +8,8 @@ port.
   default 30 minutes) is ended: its id then answers `conversation_not_found` and its slot is
   free. The sweep runs on every create and lending, and on each scheduler tick (`sweep`; log
   D83).
+- **Lifetime** (log D123). Only a turn or a press its hook admits touches a conversation, and
+  `lifetime` seconds after its create (setting, default 120 minutes) it is ended all the same.
 - **Ownership.** The session hash alone owns a conversation, compared with `compare_digest`;
   the client address never takes part (log D66). Another session's id, and any id with no
   visitor (log D77), answers `conversation_not_found`. A new conversation from a session ends
@@ -30,8 +32,15 @@ port.
   `admit` hook (`_Turns`) that its turns enter under the conversation lock: the turn limit
   (`conversation_turns`), one of `concurrent_turns` slots shared by the registry, taken without
   waiting, then `count_turn` for the visitor making the request, which `using` hands to the hook
-  (`_REQUESTER`), not the one that created the conversation (O3 S3.3; log D91). Presses have no
-  hook.
+  (`_REQUESTER`), not the one that created the conversation (O3 S3.3; log D91).
+- **Presses** (O3 S3.8, S3.9; log D111, D119, D120). Each demo conversation also gets a `counted`
+  hook (`_Presses`) that every press enters first, before its press lock, its replay or the
+  brain: past `conversation_presses` (setting, default 20) it answers `rate_limited`, so the
+  press confirms nothing, spawns no verifier and writes no row (the route's `REFUSED`). Every
+  press counts, a replay and a busy one included. The count is read and grown under the mutex,
+  in a hold of its own with nothing else held. A conversation with the hook runs no verifier for
+  a press of an id that is not pending (W13 in demo mode). Presses take no turn slot and no
+  daily counter (O5).
 - **Tombstones.** `end_all` (the nightly reset, O11) turns every live conversation into a
   tombstone that answers `demo_reset` to its owner and `conversation_not_found` to anyone else
   (log D81). The newest `TOMBSTONES` are kept until restart; the oldest goes first.
@@ -104,15 +113,22 @@ class Hooks:
 NO_HOOKS: Final = Hooks()
 # The visitor of the request `using` has admitted on this thread: `_Turns` counts its address,
 # not the creator's (log D91). A thread, or a task, that runs a request has its own value.
-_REQUESTER: ContextVar[Visitor | None] = ContextVar("demo_requester", default=None)
+_REQUESTER: ContextVar["_Request | None"] = ContextVar("demo_requester", default=None)
 
 
 @dataclass(slots=True)
 class _Entry:
     conversation: WebConversation
     owner: bytes  # the session hash that created it
-    last_seen: float  # the clock when the owner's last request was lent or ended, or the create
+    born: float  # the clock when its create committed (the lifetime, log D123)
+    last_seen: float  # the clock when its last admitted request ended, or the create
     in_flight: int = 0  # its requests lent and not yet ended
+
+
+@dataclass(slots=True)
+class _Request:
+    visitor: Visitor
+    admitted: bool = False  # set by a hook that let a turn or a press on (log D123)
 
 
 class DemoRegistry:
@@ -128,11 +144,14 @@ class DemoRegistry:
         *,
         live: int,
         idle_ttl: float,
+        lifetime: float,
         concurrent_turns: int,
         conversation_turns: int,
+        conversation_presses: int,
     ) -> None:
         self._backend, self._clock, self._ids, self._wait = backend, clock, ids, press_wait
         self._policy, self._turn_limit, self._hooks = policy, conversation_turns, hooks
+        self._press_limit, self._lifetime = conversation_presses, lifetime
         self._slots = threading.BoundedSemaphore(concurrent_turns)  # turns running, registry-wide
         self._cap, self._ttl, self._keep = live, idle_ttl, tombstones
         self._mutex = threading.Condition(threading.Lock())
@@ -162,8 +181,9 @@ class DemoRegistry:
             refused = self._ask(lambda: self._policy.count_create(visitor))  # 8, mutex free
             if refused is None:  # 9
                 turns = _Turns(self._turn_limit, self._slots, self._count_turn)
+                presses = _Presses(self._press_limit, self._mutex)
                 conversation = WebConversation(
-                    self._ids(), self._backend(), PressLocks(self._wait), turns.admit
+                    self._ids(), self._backend(), PressLocks(self._wait), turns.admit, presses.count
                 )
         except BaseException:
             self._release()
@@ -176,7 +196,8 @@ class DemoRegistry:
             self._mutex.notify_all()
             for found in [i for i, e in self._live.items() if self._owns(e.owner, visitor)]:
                 del self._live[found]  # the session's earlier one: now not found
-            self._live[conversation.id] = _Entry(conversation, visitor.session_hash, self._clock())
+            now = self._clock()
+            self._live[conversation.id] = _Entry(conversation, visitor.session_hash, now, now)
         return conversation
 
     @contextmanager
@@ -191,7 +212,8 @@ class DemoRegistry:
         if not isinstance(found, _Entry):
             yield found
             return
-        requester = _REQUESTER.set(visitor)  # `found` exists, so `visitor` is not None
+        assert visitor is not None  # an entry is lent only to a visitor
+        requester = _REQUESTER.set(request := _Request(visitor))
         try:
             yield found.conversation  # the mutex is free while the request runs
         finally:
@@ -200,7 +222,7 @@ class DemoRegistry:
                 found.in_flight -= 1  # uncount first: a raising clock must not leave it counted
                 self._requests -= 1
                 self._mutex.notify_all()
-                found.last_seen = self._clock()
+                found.last_seen = self._clock() if request.admitted else found.last_seen  # D123
 
     def sweep(self) -> None:
         """Ends every idle conversation (the scheduler tick, design §6)."""
@@ -254,7 +276,6 @@ class DemoRegistry:
                 return policy
             if self._draining:  # step 6, in the same hold that counts the request
                 return WebErrorCode.DEMO_PAUSED
-            entry.last_seen = self._clock()  # lending is a touch (log D83)
             entry.in_flight += 1
             self._requests += 1
             return entry
@@ -295,9 +316,12 @@ class DemoRegistry:
         """Under the mutex."""
         now = self._clock()
         for found in [
-            i for i, e in self._live.items() if not e.in_flight and now - e.last_seen >= self._ttl
+            i for i, e in self._live.items() if not e.in_flight and self._expired(e, now)
         ]:
             del self._live[found]  # never one with a request in flight (S17.5)
+
+    def _expired(self, entry: _Entry, now: float) -> bool:
+        return now - entry.last_seen >= self._ttl or now - entry.born >= self._lifetime
 
     @staticmethod
     def _owns(owner: bytes, visitor: Visitor) -> bool:
@@ -338,9 +362,29 @@ class _Turns:
                 log.warning("demo turn refused: no requester")
                 refused = WebErrorCode.DEMO_PAUSED
             else:
-                refused = self._count(requester)
+                refused = self._count(requester.visitor)
+                requester.admitted = refused is None
             if refused is None:
                 self.taken += 1
             yield refused
         finally:
             self._slots.release()
+
+
+class _Presses:
+    """The `counted` hook of one demo conversation (O3 S3.8; log D119): `count` answers
+    `rate_limited` once `limit` presses have been counted, else counts this one. It holds the
+    registry's mutex for the check and the count only, so two presses of one conversation at once
+    (one waiting on the other) never both take the last press."""
+
+    def __init__(self, limit: int, mutex: threading.Condition) -> None:
+        self._limit, self._mutex, self.taken = limit, mutex, 0
+
+    def count(self) -> Code | None:
+        with self._mutex:
+            if self.taken >= self._limit:
+                return WebErrorCode.RATE_LIMITED
+            self.taken += 1
+            if (requester := _REQUESTER.get()) is not None:
+                requester.admitted = True  # counted, even if it then finds a press running
+            return None

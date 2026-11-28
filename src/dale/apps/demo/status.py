@@ -9,7 +9,7 @@ from its own settings, and says so.
 Only states, reasons, times, counts, money and counter kinds are printed: never customer text,
 a session hash, a counter subject (a keyed IP hash), a key or a value from the environment."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
@@ -23,13 +23,14 @@ from dale.shared.clock import Clock
 
 STALE = timedelta(minutes=2)
 SKEW = timedelta(seconds=5)  # a heartbeat further ahead than this is a clock skew
+SILENT, PAUSED = "host not reporting", "paused"  # read back by `alerting`
 type Field = tuple[str, str | None]  # None: the field could not be read
 type Reader = Callable[[sa.Connection], str]
 
 
 def describe(state: ControlState) -> str:
     since = _at(state.changed_at)
-    return f"paused ({state.reason}) since {since}" if state.paused else f"running since {since}"
+    return f"{PAUSED} ({state.reason}) since {since}" if state.paused else f"running since {since}"
 
 
 def usd(micros: int) -> str:
@@ -67,11 +68,11 @@ def report(engine: sa.Engine, clock: Clock, cap: int | None) -> list[Field]:
 
     def heartbeat(conn: sa.Connection) -> str:
         if (beat := conn.scalar(sa.select(h.updated_at))) is None:
-            return "none (host not reporting)"
+            return f"none ({SILENT})"
         age = round((now - beat).total_seconds())
         if beat - now > SKEW:
-            return f"{-age} s in the future (clock skew: host not reporting)"
-        late = " (host not reporting)" if now - beat > STALE else ""
+            return f"{-age} s in the future (clock skew: {SILENT})"
+        late = f" ({SILENT})" if now - beat > STALE else ""
         return f"{max(age, 0)} s ago{late}"  # a few seconds ahead: written while this read
 
     def host(conn: sa.Connection) -> str:
@@ -115,6 +116,14 @@ def report(engine: sa.Engine, clock: Clock, cap: int | None) -> list[Field]:
     fields = [(name, _read(engine, read)) for name, read in readers.items()]
     own = ("daily cap (this command's settings)", None if cap is None else usd(cap))
     return [fields[0], own, *fields[1:]]
+
+
+def alerting(fields: Sequence[Field]) -> bool:
+    """Whether the printed fields show a paused demo, any reason, or a host not reporting (O6
+    S6.4): read from the lines themselves, so the exit code says what they say."""
+    found = dict(fields)
+    paused = (found.get("control") or "").startswith(PAUSED)
+    return paused or SILENT in (found.get("heartbeat") or "")
 
 
 _CONTROL = sa.select(t.control.c.paused, t.control.c.reason, t.control.c.changed_at)

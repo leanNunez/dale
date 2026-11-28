@@ -100,11 +100,11 @@ def test_an_ip_gets_sixty_turns_a_day_across_sessions(db: Engine) -> None:  # S3
     assert sorted(rows(db).values()) == [1, 60]  # a refused turn consumes nothing
 
 
-def test_an_ip_gets_ten_conversations_a_day_with_cleared_cookies(db: Engine) -> None:  # S3.7
+def test_an_ip_gets_four_conversations_a_day_with_cleared_cookies(db: Engine) -> None:  # S3.7
     found = counters(db)
-    assert [found.count_create(session(n), IP) for n in range(11)] == [True] * 10 + [False]
-    assert found.count_create(session(11), OTHER)
-    assert sorted(rows(db).values()) == [1] * 12 + [10]
+    assert [found.count_create(session(n), IP) for n in range(5)] == [True] * 4 + [False]
+    assert found.count_create(session(5), OTHER)
+    assert sorted(rows(db).values()) == [1] * 6 + [4]
 
 
 def test_a_refused_create_consumes_neither_counter(db: Engine) -> None:  # DD37
@@ -189,9 +189,9 @@ def test_an_ipv6_client_counts_by_its_64(db: Engine) -> None:  # log D70, S3.6
     found = counters(db)
     assert all(found.count_turn(NET) for _ in range(60))
     assert not found.count_turn(NEIGHBOUR) and found.count_turn(FOREIGN)
-    assert all(found.count_create(session(n), NET) for n in range(10))
-    assert not found.count_create(session(10), NEIGHBOUR)
-    assert found.count_create(session(10), FOREIGN)
+    assert all(found.count_create(session(n), NET) for n in range(4))
+    assert not found.count_create(session(4), NEIGHBOUR)
+    assert found.count_create(session(4), FOREIGN)
     assert found.count_turn(IP) and found.count_turn(OTHER)  # IPv4: the whole address
     key, day = SECRET.encode(), date(2026, 11, 27)
     assert ip_subject(key, day, NET) == ip_subject(key, day, NEIGHBOUR)
@@ -242,7 +242,7 @@ def test_a_fourth_conversation_from_one_session_creates_no_visitor(demo_db: Engi
     assert create(h, 1).status_code == 201
 
 
-def test_an_eleventh_conversation_from_one_ip_creates_no_visitor(demo_db: Engine) -> None:
+def test_a_conversation_past_the_ip_limit_creates_no_visitor(demo_db: Engine) -> None:
     demo = replace(DEMO, ip_conversations_per_day=2)  # S3.7 through the host
     h = served(demo_db, demo, *(Client(HELLO) for _ in range(3)))
     assert [create(h, n).status_code for n in range(2)] == [201, 201]
