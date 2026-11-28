@@ -36,7 +36,8 @@ function errorText(state: ConversationState): string | null {
 }
 
 export function ConversationContainer({ api }: { api?: Api }) {
-  const { state, canPress, startedAt, start, send, press, cancel } = useConversation(api);
+  const { state, canPress, canCancel, canSend, startedAt, start, send, press, cancel } =
+    useConversation(api);
   const waiting = state.inFlight !== "none";
   const error = errorText(state);
   return (
@@ -55,7 +56,7 @@ export function ConversationContainer({ api }: { api?: Api }) {
         )}
         {error !== null && (
           <Notice kind="error" message={error}>
-            {state.conversationGone && (
+            {!canSend && (
               <button
                 type="button"
                 disabled={waiting}
@@ -67,16 +68,17 @@ export function ConversationContainer({ api }: { api?: Api }) {
             )}
           </Notice>
         )}
-        {/* A retired conversation takes nothing more: only "start a new one" leaves this state. */}
-        <Composer disabled={waiting || state.conversationGone} onSend={send} />
+        {/* A retired conversation, or one whose turn cap is spent, takes no more messages: only
+            "start a new one" leaves this state. */}
+        <Composer disabled={waiting || !canSend} onSend={send} />
         <div className="flex flex-wrap items-start gap-4">
           <DaleButton
             enabled={canPress}
             busy={waiting && state.pendingProposalId !== null}
             onPress={press}
           />
-          {/* Cancel and Dale share one rule: the proposal one can reach, the other can discard. */}
-          <CancelButton enabled={canPress} onCancel={cancel} />
+          {/* Dale needs a proposal on the table and an unspent press cap; cancel needs the proposal. */}
+          <CancelButton enabled={canCancel} onCancel={cancel} />
         </div>
       </section>
       {/* The three panels: what the agent used, the order as the database holds it, the verdict. */}

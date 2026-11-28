@@ -329,3 +329,43 @@ describe("reading the contract on load (DD42)", () => {
     expect(result.current.state.conversationId).toBe(CONVERSATION);
   });
 });
+
+describe("a press the host answers rate_limited (S3.8)", () => {
+  it("disables the Dale button for good and leaves cancel, with its own blocked state", async () => {
+    const { release, hook, api } = await withSummaryShown();
+    act(() => hook.result.current.press());
+    await release(failure("rate_limited", { seq: 2, pending_proposal_id: PROPOSAL_A }));
+    expect(hook.result.current.state.blocked).toBe("rate_limited");
+    expect(hook.result.current.canPress).toBe(false);
+    expect(hook.result.current.canCancel).toBe(true);
+
+    act(() => hook.result.current.press());
+    expect(api.press).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a turn the host answers rate_limited (S3.8)", () => {
+  it("stops the composer for good and still lets Dale and cancel work", async () => {
+    const { release, hook, api } = await withSummaryShown();
+    expect(hook.result.current.canSend).toBe(true);
+    act(() => void hook.result.current.send("otra cosa"));
+    await release(failure("rate_limited", { seq: 2, pending_proposal_id: PROPOSAL_A }));
+    expect(hook.result.current.state.blocked).toBe("rate_limited");
+    expect(hook.result.current.canSend).toBe(false);
+    expect(hook.result.current.canPress).toBe(true);
+    expect(hook.result.current.canCancel).toBe(true);
+
+    act(() => void hook.result.current.send("y otra más"));
+    expect(api.sendMessage).toHaveBeenCalledTimes(2);
+    expect(hook.result.current.state.inFlight).toBe("none");
+  });
+
+  it("frees the composer when a create opens another conversation", async () => {
+    const { release, hook } = await withSummaryShown();
+    act(() => void hook.result.current.send("otra cosa"));
+    await release(failure("rate_limited", { seq: 2, pending_proposal_id: PROPOSAL_A }));
+    act(() => hook.result.current.start());
+    await release(envelope({ conversation_id: OTHER_CONVERSATION }));
+    expect(hook.result.current.canSend).toBe(true);
+  });
+});

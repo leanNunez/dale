@@ -6,7 +6,9 @@ import { ClientError, createApi, type Api } from "../api/client";
 import type { ResponseEnvelope } from "../contract";
 import {
   canPressDale,
+  canSendTurn,
   initialState,
+  proposalReachable,
   reducer,
   type Action,
   type ConversationState,
@@ -153,5 +155,17 @@ export function useConversation(api: Api = defaultApi) {
     });
   };
 
-  return { state, canPress: canPressDale(state), startedAt, start, send, press, cancel };
+  return {
+    state,
+    canPress: canPressDale(state),
+    // A message needs a conversation that is not retired and whose turn cap is not spent.
+    canSend: canSendTurn(state),
+    // Cancel is no press: it needs a proposal on the table, not an unspent press cap.
+    canCancel: proposalReachable(state),
+    startedAt,
+    start,
+    send,
+    press,
+    cancel,
+  };
 }
