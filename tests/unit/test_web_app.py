@@ -27,6 +27,7 @@ from dale.apps.verifier_runner import (
     VerifierVerdict,
     unverifiable,
 )
+from dale.apps.web_demo import wiring
 from dale.channels.web import app as app_module
 from dale.channels.web import guard
 from dale.channels.web.app import create_app
@@ -331,8 +332,9 @@ def test_local_mode_reads_no_demo_setting(monkeypatch: pytest.MonkeyPatch) -> No
         raise AssertionError("a demo setting was read in local mode")
 
     monkeypatch.setattr(demo_settings, "parse", never)
-    for name in ("SqlControl", "SqlSpendLedger", "registry"):  # no control, ledger or session
-        monkeypatch.setattr(web_demo, name, never)
+    monkeypatch.setattr(web_demo, "registry", never)  # no control, ledger or session
+    for name in ("SqlControl", "SqlSpendLedger"):
+        monkeypatch.setattr(wiring, name, never)
     monkeypatch.setattr(app_module, "SessionLayer", never)
     for name, value in {**REQUIRED, "DALE_DEMO_DAILY_CAP_USD": "x"}.items():
         monkeypatch.setenv(name, value)
@@ -438,7 +440,7 @@ def test_demo_mode_serves_a_demo_registry_with_the_notice_and_the_secret(
         return SqlCounters(*args)
 
     monkeypatch.setattr(web_demo, "registry", registry)
-    monkeypatch.setattr(web_demo, "SqlCounters", store)
+    monkeypatch.setattr(wiring, "SqlCounters", store)
     built = served(monkeypatch)
     assert web.main([], erp=lambda engine: cast(ErpFacade, FakeErp())) == 0
     [(found, demo, key, sink)] = built
