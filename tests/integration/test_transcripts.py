@@ -16,8 +16,8 @@ from starlette.testclient import TestClient
 
 from dale.apps import web_demo
 from dale.apps.demo.control import SqlControl
-from dale.apps.demo.ledger import cost_micros
 from dale.apps.demo.prices import PRICES
+from dale.apps.demo.spend import cost_micros
 from dale.apps.demo.tables import TOKENS, transcript, transcript_event
 from dale.apps.demo.transcripts import SqlTranscripts
 from dale.brain.application.model_port import MODEL_SETTINGS, Usage

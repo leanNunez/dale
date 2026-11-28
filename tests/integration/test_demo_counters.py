@@ -29,8 +29,7 @@ from dale.apps.demo.counters import (
 )
 from dale.apps.demo.settings import DemoSettings
 from dale.apps.demo.tables import counter
-from dale.channels.web.demo import NOTICE, Visitor
-from dale.channels.web.errors import WebErrorCode
+from dale.channels.web.demo import NOTICE
 from dale.channels.web.session import COOKIE
 from dale.shared.clock import FrozenClock
 from tests.integration.conftest import waiting_on_a_lock
@@ -268,24 +267,24 @@ class Split:
     def __init__(self, create: web_demo.Counters, turn: web_demo.Counters) -> None:
         self.create, self.turn = create, turn
 
-    def count_create(self, visitor: Visitor) -> WebErrorCode | None:
-        return self.create.count_create(visitor)
+    def count_create(self, session_hash: bytes, ip: str) -> bool:
+        return self.create.count_create(session_hash, ip)
 
-    def count_turn(self, visitor: Visitor) -> WebErrorCode | None:
-        return self.turn.count_turn(visitor)
+    def count_turn(self, ip: str) -> bool:
+        return self.turn.count_turn(ip)
 
 
 def test_a_store_error_is_demo_paused_with_no_model_call(
     demo_db: Engine, engines: dict[str, Engine]
 ) -> None:  # S3.5: the read-only role has no USAGE on demo
     clock = FrozenClock(NOW)
-    broken = web_demo.Limits(SqlCounters(engines["dale_verifier"], DEMO, clock))
+    broken = SqlCounters(engines["dale_verifier"], DEMO, clock)
     h = host(demo_db, Client(HELLO), counters=broken)
     response = create(h, 0)
     assert answer(response) == (503, "demo_paused")
     assert (visitors(demo_db), h.built, rows(demo_db)) == ([], [], {})
     model = Client(HELLO)
-    good = web_demo.Limits(SqlCounters(demo_db, DEMO, clock))
+    good = SqlCounters(demo_db, DEMO, clock)
     h = host(demo_db, model, counters=Split(good, broken))
     talk = str(create(h, 0).json()["conversation_id"])
     assert answer(say(h, talk, "hola")) == (503, "demo_paused") and model.sent == 0

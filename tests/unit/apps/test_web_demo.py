@@ -14,8 +14,8 @@ import pytest
 
 from dale.apps import web_demo
 from dale.apps.demo import settings as demo_settings
-from dale.apps.demo.ledger import cost_micros
 from dale.apps.demo.prices import PRICES
+from dale.apps.demo.spend import cost_micros
 from dale.brain.application.model_port import (
     MODEL_SETTINGS,
     AttemptTicket,
@@ -96,7 +96,7 @@ class Store:
         return self._answer("turn", ip)
 
 
-COUNTERS = web_demo.Limits(Store())
+COUNTERS = Store()
 
 
 def policy(switch: Switch, ledger: Ledger) -> tuple[web_demo.Policy, Clock]:
@@ -182,7 +182,7 @@ def test_a_slow_read_still_serves_the_waiters() -> None:  # log D96: the clock i
 
 def test_a_refusal_of_the_daily_counters_is_rate_limited() -> None:  # O3, log D94, D100
     store, who = Store(), Visitor(b"s" * 32, "203.0.113.7")
-    found = web_demo.Limits(store)
+    found = web_demo.Policy(Switch(), Ledger(), REQUEST, store)
     assert (found.count_create(who), found.count_turn(who)) == (None, None)
     store.room = False
     limited = WebErrorCode.RATE_LIMITED

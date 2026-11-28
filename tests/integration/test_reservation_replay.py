@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 import pytest
 from sqlalchemy import Engine
 
-from dale.apps.demo.ledger import cost_micros, prompt_bound, reserve_micros
 from dale.apps.demo.prices import PRICES
+from dale.apps.demo.spend import cost_micros, prompt_bound, reserve_micros
 from dale.apps.verifier_runner import VerifierVerdict
 from dale.brain.application.model_port import ModelRequest, ModelResponse, ModelSettings
 from evals.harness import runner
