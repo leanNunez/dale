@@ -345,12 +345,12 @@ def test_local_mode_reads_no_demo_setting(monkeypatch: pytest.MonkeyPatch) -> No
     assert isinstance(registry, InMemoryRegistry) and (demo, key) == (None, None)
 
 
-def served(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, object, object]]:
-    """What `main` hands `create_app`: the registry, the notice and the session key."""
-    built: list[tuple[object, object, object]] = []
+def served(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, ...]]:
+    """What `main` hands `create_app`: the registry, the notice, the key and the demo sink."""
+    built: list[tuple[object, ...]] = []
 
     def recorded(*args: Any) -> ASGIApp:
-        built.append((args[3], *args[4:6]))
+        built.append((args[3], *args[4:]))
         return create_app(*args)
 
     monkeypatch.setattr(web, "create_app", recorded)
@@ -440,8 +440,9 @@ def test_demo_mode_serves_a_demo_registry_with_the_notice_and_the_secret(
     monkeypatch.setattr(web_demo, "SqlCounters", store)
     built = served(monkeypatch)
     assert web.main([], erp=lambda engine: cast(ErpFacade, FakeErp())) == 0
-    [(found, demo, key)] = built
+    [(found, demo, key, sink)] = built
     assert isinstance(found, DemoRegistry) and (demo, key) == (NOTICE, b"k" * 32)
+    assert isinstance(sink, web_demo.Transcripts) and sink.failures == 0  # O9, log D103
     assert len(FakeServer.started) == 1
     [kwargs] = asked  # production counts with the daily SQL counters (log D100)
     assert "counters" not in kwargs

@@ -22,13 +22,13 @@ from dale.apps import web, web_demo
 from dale.apps.demo import settings as demo_settings
 from dale.apps.demo.control import SqlControl
 from dale.apps.demo.settings import DemoSettings
-from dale.apps.demo.tables import counter, spend_day, spend_request
+from dale.apps.demo.tables import counter, spend_day, spend_request, transcript
 from dale.brain.application.model_port import AttemptGate, ModelPort, ModelResponse
 from dale.brain.infrastructure import tables as brain
 from dale.brain.infrastructure.anthropic_model import AnthropicModel
 from dale.channels.web.app import create_app
 from dale.channels.web.conversations import PRESS_WAIT
-from dale.channels.web.demo import NOTICE, Visitor
+from dale.channels.web.demo import NOTICE, TranscriptSink, Visitor
 from dale.channels.web.errors import WebErrorCode
 from dale.channels.web.guard import AllowList
 from dale.channels.web.registry import DemoRegistry
@@ -111,9 +111,11 @@ def host(
     counters: web_demo.Counters | None = OPEN,
     visitors: VisitorCustomers | None = None,
     demo: DemoSettings = DEMO,
+    transcripts: TranscriptSink | None = None,
 ) -> Host:
     """One scripted client per conversation, in the order they are built; `counters=None` is
-    the production default, the daily SQL counters."""
+    the production default, the daily SQL counters. No transcript is written unless a sink is
+    given."""
     queue, built, clock, tick = list(clients), list[Client](), FrozenClock(NOW), Clock()
 
     def model(gate: AttemptGate) -> ModelPort:
@@ -136,7 +138,7 @@ def host(
         monotonic=tick,
     )
     allow, ready = AllowList.loopback(8000), web.database_ready(db)
-    app = create_app(allow, ready, None, found, NOTICE, SECRET.encode())
+    app = create_app(allow, ready, None, found, NOTICE, SECRET.encode(), transcripts)
     return Host(TestClient(app, SITE, client=(PEER, 1)), found, list(clients), built, tick)
 
 
@@ -153,6 +155,7 @@ def demo_db(app: Engine, engines: dict[str, Engine]) -> Iterator[Engine]:
             conn.execute(sa.delete(spend_request))
             conn.execute(sa.delete(spend_day))
             conn.execute(sa.delete(counter))
+            conn.execute(sa.delete(transcript))  # its events go with it
 
     clear()
     SqlControl(app, FrozenClock(NOW)).resume()

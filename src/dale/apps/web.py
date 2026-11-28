@@ -20,7 +20,7 @@ source checkout's).
 session is read, O1 S1.2) or `demo` (DD26). Demo mode checks every `DALE_DEMO_*` setting, the
 page directory and `web_demo.settings_error` before it builds anything, then the template
 customer instead of `DALE_WEB_CUSTOMER`, and serves `web_demo.registry` with the notice and the
-session secret; any failure exits 2 (1 when the database cannot be read).
+session secret and the transcript sink; any failure exits 2 (1 when the database is unreadable).
 
 `web_verdict` maps the runner's verdict onto the channel's own `VerdictIssued`, which the web
 channel cannot build itself because it never imports `dale.apps` (import contract 11).
@@ -53,6 +53,7 @@ from dale.apps.compose import (
 )
 from dale.apps.demo import settings as demo_settings
 from dale.apps.demo.settings import DemoSettings
+from dale.apps.demo.transcripts import SqlTranscripts
 from dale.apps.verifier_runner import StoredOrder, VerifierVerdict, run_verifier
 from dale.brain.application.model_port import ModelPort
 from dale.brain.application.take_turn import TurnResult
@@ -214,6 +215,10 @@ class ComposedBackend:
     def __init__(self, backend: ChannelBackend) -> None:
         self._backend = backend
 
+    @property
+    def brain_conversation_id(self) -> UUID:
+        return self._backend.session.conversation_id
+
     def take_turn(self, said: CustomerText) -> TurnResult:
         self._backend.take_turn(said)
         return self._backend.turns.pop()  # the harness keeps them; a page conversation need not
@@ -316,7 +321,8 @@ def served_app(
     if isinstance(who, tuple):
         return who
     found = web_demo.registry(engine, demo, who, ComposedBackend, verifier, seconds, clock)
-    return create_app(config.allow, ready, config.page, found, NOTICE, demo.session_secret)
+    sink = web_demo.Transcripts(SqlTranscripts(engine, clock))  # on the app engine (log D103)
+    return create_app(config.allow, ready, config.page, found, NOTICE, demo.session_secret, sink)
 
 
 if __name__ == "__main__":
