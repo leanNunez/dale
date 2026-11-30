@@ -308,8 +308,12 @@ def main(argv: Sequence[str] | None = None, erp: Callable[[sa.Engine], ErpFacade
         print(error.message, file=sys.stderr)
         return error.exit_code
     finally:
+        # Stop, then dispose: `stop` ends a drain wait or a purge between batches. On SIGTERM
+        # uvicorn re-raises the signal once it has shut down; in the container this process is
+        # PID 1, whose default SIGTERM action is ignored, so this block runs. Elsewhere the
+        # process ends there, and Postgres rolls back whatever the tick had open.
         if ticks is not None:
-            ticks.stop()  # before the engine its tick uses goes
+            ticks.stop()
         engine.dispose()
     return 0
 

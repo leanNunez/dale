@@ -9,7 +9,7 @@ a key never repeats. Numbers rise within a conversation but are not consecutive.
 
 import itertools
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import timedelta
 from typing import Any, NamedTuple
 from uuid import UUID
@@ -66,13 +66,19 @@ def purge_conversation(engine: sa.Engine, ref: UUID) -> Purged:
 
 
 def purge_expired(
-    engine: sa.Engine, clock: Clock, retention_days: int, *, batch: int = BATCH
+    engine: sa.Engine,
+    clock: Clock,
+    retention_days: int,
+    *,
+    batch: int = BATCH,
+    stopped: Callable[[], bool] = lambda: False,
 ) -> Purged:
     """Delete the transcripts that started strictly more than `retention_days` days ago (S9.3:
     exactly that age is kept; log D141), `batch` heads and their events per transaction, so a
     backlog never meets the statement timeout at once and what went stays gone if a later batch
     fails; then the daily counters older than `KEPT_DAYS` business days in a transaction of their
-    own, so a counter failure cannot bring a transcript back (log D148)."""
+    own, so a counter failure cannot bring a transcript back (log D148). `stopped` is asked after
+    each batch: the host's stop ends the batches there (the next start purges the rest)."""
     cutoff = clock.now() - timedelta(days=retention_days)
     oldest = sa.select(transcript.c.conversation_ref).where(transcript.c.started_at < cutoff)
     heads = events = 0
@@ -81,7 +87,7 @@ def purge_expired(
             refs = conn.execute(oldest.limit(batch)).scalars().all()
             some = _purge(conn, transcript.c.conversation_ref.in_(refs))
         heads, events = heads + some.transcripts, events + some.events
-        if not refs or len(refs) < batch:
+        if len(refs) < batch or stopped():
             break
     with engine.begin() as conn:
         return Purged(heads, events, purge_counters(conn, clock))

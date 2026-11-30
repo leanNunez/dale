@@ -82,6 +82,14 @@ def test_a_fresh_database_starts_paused_for_the_initial_reason(
         assert rows.all() == [(1, True, "initial")]
 
 
+def test_the_metadata_names_the_transcript_full_default(engines: dict[str, Engine]) -> None:
+    """Migration 0007's default, which `alembic check` does not compare (12a review)."""
+    found = sa.inspect(engines["dale_owner"]).get_columns("host_status", schema="demo")
+    [column] = [c for c in found if c["name"] == "transcript_full"]
+    default = demo.host_status.c.transcript_full.server_default
+    assert isinstance(default, sa.DefaultClause) and column["default"] == default.arg == "0"
+
+
 def test_alembic_check_covers_the_demo_schema(engines: dict[str, Engine]) -> None:
     """A demo column the metadata lacks is drift: CI's `alembic check` would fail on it."""
     owner = engines["dale_owner"]

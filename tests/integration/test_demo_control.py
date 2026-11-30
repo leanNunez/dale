@@ -93,6 +93,34 @@ def test_an_operator_pause_survives_a_deploy_or_reset_resume(switch: SqlControl)
     assert switch.read().paused
 
 
+def requested(app: Engine) -> object:
+    with app.connect() as conn:
+        return conn.scalar(sa.select(control.c.reset_requested_at))
+
+
+def test_a_deploy_pause_takes_over_a_reset_pause_and_asks_for_the_reset_again(
+    app: Engine, switch: SqlControl
+) -> None:  # log D158: a reset's `ok` then leaves the deploy's pause, and a failure keeps the ask
+    switch.resume()
+    switch.pause("reset")
+    assert switch.pause("deploy") == (True, ControlState(True, "deploy", NOW))
+    assert requested(app) == NOW
+    switch.finish_reset("drain_timeout")
+    assert (switch.read(), requested(app)) == (ControlState(True, "deploy", NOW), NOW)
+    switch.finish_reset("ok")
+    assert (switch.read(), requested(app)) == (ControlState(True, "deploy", NOW), None)
+
+
+@pytest.mark.parametrize("reason", ["operator", "initial"])
+def test_a_deploy_pause_leaves_an_operator_or_initial_pause_alone(
+    app: Engine, switch: SqlControl, reason: str
+) -> None:  # log D158: only a `reset` pause is taken over
+    if reason == "operator":
+        switch.pause()
+    before = switch.read()
+    assert (switch.pause("deploy"), requested(app)) == ((False, before), None)
+
+
 @pytest.mark.parametrize(
     "write", [lambda c: c.pause(), lambda c: c.pause("deploy"), lambda c: c.resume(),
               lambda c: c.resume("deploy")],

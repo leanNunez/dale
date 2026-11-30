@@ -460,7 +460,7 @@ def test_demo_mode_serves_a_demo_registry_with_the_notice_and_the_secret(
     [config] = FakeServer.started  # the request log line is outermost (design §12, log D105)
     assert isinstance(config.app, RequestLog) and config.app._cost is web_demo.cost_of
     [kwargs] = asked  # production counts with the daily SQL counters (log D100)
-    assert "counters" not in kwargs
+    assert "counters" not in kwargs and kwargs["alive"] == scheduler.alive  # step 6 reads it
     assert inspect.signature(real).parameters["counters"].default is None
     [(engine, settings, _)] = stores
     assert isinstance(engine, sa.Engine) and settings.session_secret == b"k" * 32

@@ -1,15 +1,15 @@
-"""The nightly reset on real Postgres (O11 S11.1-S11.6, O6 S6.1; design §6; DD32, DD33): the
+"""The nightly reset on real Postgres (O11 S11.1-S11.9, O6 S6.1; design §6; DD32, DD33): the
 scheduler's tick over `web_demo.registry`, scripted turns held in flight on threads, and the
 reseed of El Hornero with the brain's reset. The reseed runs only once nothing is in flight and
-every conversation has ended; the reset resumes only a pause it owns."""
+every conversation has ended; the reset resumes only a pause it owns; a deploy pause defers it."""
 
 import dataclasses
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC
+from datetime import UTC, timedelta
 from typing import cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import sqlalchemy as sa
@@ -22,10 +22,12 @@ from dale.apps.demo.cli import ALERT, URL_VARIABLE, main
 from dale.apps.demo.control import SqlControl
 from dale.apps.demo.reset import Drain, Scheduler
 from dale.brain.infrastructure import tables as brain
+from dale.brain.infrastructure.reset import reset_brain
 from dale.channels.web.demo import NOTICE
 from dale.channels.web.registry import DemoRegistry
 from dale.erp_sim.infrastructure import tables as erp
-from dale.erp_sim.infrastructure.seed import reseed
+from dale.erp_sim.infrastructure.facade import SqlVisitorCustomers
+from dale.erp_sim.infrastructure.seed import el_hornero, reseed
 from dale.shared.clock import FrozenClock
 from tests.conftest import role_url
 from tests.integration.conftest import clear_conversations, seed
@@ -239,3 +241,113 @@ def test_under_a_pause_it_did_not_take_the_reset_runs_and_keeps_the_pause(
     ticks(world, h.registry)[0].tick()
     assert answer(say(h, talk, "Hola"))[1] == "demo_reset" and visitors(world) == []
     assert control(world) == (True, reason, "ok")
+
+
+def test_under_a_deploy_pause_the_reset_waits_for_the_resume(
+    world: Engine, caplog: pytest.LogCaptureFixture
+) -> None:  # S11.8
+    h = host(world, Client(HELLO))
+    talk, switch = opened(h), SqlControl(world, FrozenClock(NOW))
+    switch.pause("deploy")
+    found = ticks(world, h.registry)[0]
+    found.tick()
+    found.tick()
+    assert (h.registry.live(), len(visitors(world)), found.reset_failures) == (1, 1, 1)
+    assert control(world) == (True, "deploy", None)
+    assert "demo reset deferred: the demo is paused for a deploy" in caplog.messages
+    switch.resume("deploy")
+    found.tick()
+    assert answer(say(h, talk, "Hola"))[1] == "demo_reset" and visitors(world) == []
+    assert control(world) == (False, "reset", "ok")
+
+
+def test_a_deploy_over_a_failed_reset_keeps_the_new_host_paused_until_its_resume(
+    world: Engine, engines: dict[str, Engine]
+) -> None:  # log D158: the deploy takes the reset's pause over and asks for the reset again
+    SqlVisitorCustomers(world).create_visitor(el_hornero.SLUG, "C-001")
+    with engines["dale_owner"].begin() as conn:
+        failed = {"last_reset_at": NOW - timedelta(hours=1), "last_reset_result": "reseed_failed"}
+        conn.execute(sa.update(t.control).values(paused=True, reason="reset", **failed))
+    switch = SqlControl(world, FrozenClock(NOW))
+    switch.pause("deploy")
+    found = ticks(world, host(world, Client(HELLO)).registry)[0]
+    found.tick()  # the new host's first tick: no reseed, and the smoke check sees it paused
+    assert visitors(world) and control(world) == (True, "deploy", "reseed_failed")
+    switch.resume("deploy")
+    found.tick()
+    assert visitors(world) == [] and control(world) == (False, "reset", "ok")
+
+
+def test_a_deploy_during_the_drain_keeps_its_pause_after_the_reset(
+    world: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:  # log D158: the reset's `ok` lifts only its own pause
+    hold, inside, go = held()
+    h = host(world, Client(HELLO, after={1: hold}))
+    talk, seen = opened(h), reseeds(monkeypatch, h)
+    found, watched = ticks(world, h.registry)
+    with ThreadPoolExecutor(2) as pool:
+        turn = pool.submit(say, h, talk, "Hola")
+        assert inside.wait(WAIT)
+        ticking = pool.submit(found.tick)
+        assert watched.waiting.wait(WAIT)
+        SqlControl(world, FrozenClock(NOW)).pause("deploy")
+        go.set()
+        assert answer(turn.result(WAIT))[1] is None
+        ticking.result(WAIT)
+    assert seen == [(0, 0)] and control(world) == (True, "deploy", "ok")
+
+
+def test_a_brain_reset_that_fails_rolls_the_reseed_back(
+    world: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:  # log D152, D158: one transaction, so the old set stays whole
+    h = host(world, Client(HELLO))
+    assert answer(say(h, opened(h), "Hola"))[1] is None
+    handoff_note(world)
+
+    def failing(bind: Engine | sa.Connection, company: UUID) -> None:
+        reset_brain(bind, company)
+        raise RuntimeError(TEXT)
+
+    monkeypatch.setattr(reset, "reset_brain", failing)
+    ticks(world, h.registry)[0].tick()
+    assert visitors(world) and brain_rows(world) == 2
+    assert control(world) == (True, "reset", "reseed_failed")
+
+
+@pytest.mark.parametrize("result", ["reseed_failed", "drain_timeout"])
+def test_a_requested_reset_that_fails_clears_the_request_and_is_not_run_again(
+    world: Engine, engines: dict[str, Engine], monkeypatch: pytest.MonkeyPatch, result: str
+) -> None:  # log D150, D158: only a failure under a deploy keeps the request
+    with engines["dale_owner"].begin() as conn:  # last reset today: due only by the request
+        conn.execute(sa.update(t.control).values(last_reset_at=NOW - timedelta(hours=1)))
+    hold, inside, go = held()
+    h = host(world, Client(HELLO, after={1: hold}))
+    talk, seen = opened(h), reseeds(monkeypatch, h, fail=True)
+    SqlControl(world, FrozenClock(NOW)).request_reset()
+    found = ticks(world, h.registry, drain=0.2)[0]
+    with ThreadPoolExecutor(1) as pool:
+        if result == "drain_timeout":
+            pool.submit(say, h, talk, "Hola")
+            assert inside.wait(WAIT)
+        found.tick()
+        go.set()
+    found.tick()
+    found.tick()
+    with world.connect() as conn:
+        assert conn.scalar(sa.select(t.control.c.reset_requested_at)) is None
+    assert control(world) == (True, "reset", result) and len(seen) == (result == "reseed_failed")
+
+
+def test_a_host_that_starts_paused_for_a_reset_finishes_it_and_resumes(
+    world: Engine, engines: dict[str, Engine]
+) -> None:  # S11.9
+    SqlVisitorCustomers(world).create_visitor(el_hornero.SLUG, "C-001")  # left by the crash
+    with engines["dale_owner"].begin() as conn:  # last reset today: due only because of the pause
+        done = {"last_reset_at": NOW - timedelta(hours=1), "last_reset_result": "ok"}
+        conn.execute(sa.update(t.control).values(paused=True, reason="reset", **done))
+    h = host(world, Client(HELLO))
+    found = ticks(world, h.registry)[0]
+    found.tick()
+    assert visitors(world) == [] and control(world) == (False, "reset", "ok")
+    found.tick()  # not due again
+    assert control(world) == (False, "reset", "ok")

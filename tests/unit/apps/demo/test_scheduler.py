@@ -4,6 +4,7 @@ included; the purge runs once per Buenos Aires day, also when the reset step fai
 exception is logged by class only and the next step and tick still run; a dead thread makes
 step 6 answer `demo_paused`; a thread that cannot start raises."""
 
+import itertools
 import logging
 import threading
 from collections.abc import Callable, Mapping
@@ -26,16 +27,22 @@ WAIT = 5.0
 
 
 class Registry:
-    """The `Drain` the scheduler sees: a counted sweep, live and in-flight counts, idle drains."""
+    """The `Drain` the scheduler sees: a sweep it counts, the live and in-flight counts, and a
+    drain that is idle once `clock` reaches `busy_until` (each wait moves the clock)."""
 
-    def __init__(self, log: list[str]) -> None:
+    def __init__(self, log: list[str], clock: Clock | None = None) -> None:
         self.log, self.live_count, self.flight = log, 4, 1
+        self.clock, self.busy_until = clock or Clock(), 0.0
 
     def begin_drain(self) -> None:
         self.log.append("begin_drain")
 
     def wait_idle(self, timeout: float) -> bool:
-        return True
+        if self.clock.now + timeout >= self.busy_until:
+            self.clock.now = max(self.clock.now, self.busy_until)
+            return True
+        self.clock.now += timeout
+        return False
 
     def reopen(self) -> None:
         self.log.append("reopen")
@@ -75,7 +82,8 @@ class Steps:
         self.beats.append(counts)
         self._step("beat")
 
-    def purge(self) -> Purged:
+    def purge(self, stopped: Callable[[], bool]) -> Purged:
+        self.stopped = stopped
         self._step("purge")
         return Purged(1, 2, 3)
 
@@ -178,7 +186,7 @@ def test_a_dead_scheduler_thread_makes_step_6_answer_demo_paused() -> None:  # d
         assert die.wait(WAIT)
         raise Die
 
-    found = Scheduler(Frozen(NOON), Sink(), beat, lambda: Purged(0, 0), interval=0.0)
+    found = Scheduler(Frozen(NOON), Sink(), beat, lambda _: Purged(0, 0), interval=0.0)
     policy = web_demo.Policy(
         Switch(), Ledger(), REQUEST, COUNTERS, alive=found.alive, monotonic=monotonic
     )
@@ -197,7 +205,7 @@ def test_a_dead_scheduler_thread_makes_step_6_answer_demo_paused() -> None:  # d
 
 def test_the_thread_ticks_at_start_and_stop_ends_it() -> None:
     ticked = threading.Event()
-    found = Scheduler(Frozen(NOON), Sink(), lambda _: ticked.set(), lambda: Purged(0, 0))
+    found = Scheduler(Frozen(NOON), Sink(), lambda _: ticked.set(), lambda _: Purged(0, 0))
     found.start(Registry([]))
     assert ticked.wait(WAIT) and found.alive()
     found.stop()
@@ -210,10 +218,89 @@ def test_a_thread_that_cannot_start_raises(monkeypatch: pytest.MonkeyPatch) -> N
             raise RuntimeError("can't start new thread")
 
     monkeypatch.setattr(reset, "Thread", Unstartable)
-    found = Scheduler(Frozen(NOON), Sink(), lambda _: None, lambda: Purged(0, 0))
+    found = Scheduler(Frozen(NOON), Sink(), lambda _: None, lambda _: Purged(0, 0))
     with pytest.raises(SchedulerError, match=r"^the demo scheduler did not start$"):
         found.start(Registry([]))
     assert not found.alive()
+
+
+def test_the_heartbeat_keeps_beating_through_a_drain_longer_than_2_minutes() -> None:
+    monotonic, beats = Clock(0.0), list[float]()
+    found = Scheduler(
+        Frozen(NOON),
+        Sink(),
+        lambda _: beats.append(monotonic.now),
+        lambda _: Purged(0, 0),
+        reset=lambda drain, wait: wait(240.0),
+        monotonic=monotonic,
+        drain_seconds=240.0,
+    )
+    found.drain = registry = Registry([], monotonic)
+    registry.busy_until = 230.0
+    found.tick()
+    gaps = [later - before for before, later in itertools.pairwise(beats)]
+    assert beats[-1] >= 200.0 and max(gaps) <= reset.TICK_SECONDS  # never 2 minutes silent
+
+
+def test_stop_ends_a_drain_wait_and_nothing_after_it_runs() -> None:
+    waiting, done = threading.Event(), list[bool]()
+
+    class Busy(Registry):
+        def wait_idle(self, timeout: float) -> bool:
+            waiting.set()
+            return threading.Event().wait(timeout)  # never idle: each slice runs out
+
+    def nightly(drain: Drain, wait: Callable[[float], bool]) -> bool:
+        done.append(wait(1_000.0))
+        return True
+
+    found = Scheduler(Frozen(NOON), Sink(), lambda _: None, lambda _: Purged(0, 0), reset=nightly)
+    found.start(Busy([]))
+    assert waiting.wait(WAIT)
+    found.stop()
+    assert threads() == [] and done == []
+
+
+def test_a_tick_hung_past_the_longest_drain_is_not_alive() -> None:  # log D155
+    monotonic, hung, go, again = Clock(0.0), threading.Event(), threading.Event(), threading.Event()
+
+    def beat(counts: Mapping[str, int]) -> None:
+        if hung.is_set():
+            again.set()
+            return
+        hung.set()
+        assert go.wait(WAIT)
+
+    found = Scheduler(
+        Frozen(NOON), Sink(), beat, lambda _: Purged(0, 0), interval=0.0, monotonic=monotonic
+    )
+    found.start(Registry([]))
+    assert hung.wait(WAIT) and found.alive()
+    monotonic.now = reset.STEPS_SECONDS  # the bound: interval, drain (none here) and the steps
+    assert found.alive()
+    monotonic.now += 0.5
+    assert not found.alive() and threads() != []  # running, but hung
+    go.set()
+    assert again.wait(WAIT) and found.alive()  # a tick started again
+    found.stop()
+
+
+def test_a_purge_that_keeps_failing_is_tried_every_5_minutes() -> None:  # log D156
+    monotonic, steps = Clock(0.0), Steps()
+    found = Scheduler(
+        Frozen(NOON), Sink(), steps.beat, steps.purge, reset=steps.reset, monotonic=monotonic
+    )
+    found.drain = Registry(steps.log)
+    steps.fail, tried = {"purge"}, list[bool]()
+    for at in (0, 30, 60, 90, 359, 360, 389, 659, 660, 690):
+        monotonic.now, before = float(at), steps.log.count("purge")
+        steps.fail = set() if at == 660 else steps.fail
+        found.tick()
+        tried.append(steps.log.count("purge") > before)
+    assert tried == [True, True, True, False, False, True, False, False, True, False]
+    assert not steps.stopped()
+    found.stop()
+    assert steps.stopped()  # the purge checks it between its batches
 
 
 class Control:
@@ -290,7 +377,7 @@ def test_the_reset_time_is_read_in_buenos_aires() -> None:  # not on the UTC dat
 def test_a_failed_pause_changes_nothing_and_is_tried_again_after_5_minutes() -> None:
     control, monotonic = Control(), Clock(0.0)
     found, log = nightly(control, NOON, monotonic)
-    registry = Registry(log)
+    registry = Registry(log, monotonic)
     control.fail = "pause"
     with pytest.raises(ControlWriteError):
         found(registry, registry.wait_idle)
@@ -301,3 +388,55 @@ def test_a_failed_pause_changes_nothing_and_is_tried_again_after_5_minutes() -> 
     assert found(registry, registry.wait_idle)
     assert log == ["begin_drain", "end_all", "reseed", "reopen"]
     assert control.calls[2:] == ["read", "pause", "ok"] and not control.state.paused
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+@pytest.mark.parametrize("result", ["drain_timeout", "reseed_failed"])
+def test_a_failed_reset_records_its_result_before_it_reopens(result: str, recorded: bool) -> None:
+    """Log D158: the registry reopens only after the row says the reset failed, so no create
+    passes on a cached `running`; it reopens even when that record fails (log D152)."""
+    control, log = Control(), list[str]()
+    control.calls, control.fail = log, "" if recorded else result
+
+    def reseed() -> None:
+        raise RuntimeError(TEXT)
+
+    found = Reset(control, reseed, Frozen(NOON), Clock(), at=time(4), drain=240.0)
+    registry = Registry(log)
+    registry.busy_until = 10_000.0 if result == "drain_timeout" else 0.0
+    if recorded:
+        assert found(registry, registry.wait_idle) is False
+    else:
+        with pytest.raises(ControlWriteError):
+            found(registry, registry.wait_idle)
+    assert log[-2:] == [result, "reopen"] and control.state == ControlState(True, "reset", NOON)
+
+
+def test_a_failed_first_pause_still_finishes_a_crash_left_reset() -> None:  # S11.9, log D158
+    control, monotonic = Control(TODAY_4), Clock(0.0)
+    control.state, control.fail = ControlState(True, "reset", NOON), "pause"
+    found, log = nightly(control, NOON, monotonic)
+    registry = Registry(log, monotonic)
+    with pytest.raises(ControlWriteError):
+        found(registry, registry.wait_idle)
+    control.fail, monotonic.now = "", 300.0
+    assert found(registry, registry.wait_idle)
+    assert "reseed" in log and control.calls[-1] == "ok" and not control.state.paused
+
+
+def test_after_the_first_check_a_failed_reset_pause_is_not_run_again() -> None:  # S11.9, D157
+    control, tries = Control(TODAY_4), list[str]()
+    control.state = ControlState(True, "reset", NOON)  # left by the predecessor
+
+    def reseed() -> None:
+        tries.append("reseed")
+        if len(tries) > 1:
+            raise RuntimeError(TEXT)
+
+    found = Reset(control, reseed, Frozen(NOON), Clock(), at=time(4), drain=240.0)
+    registry = Registry([])
+    assert found(registry, registry.wait_idle) and not control.state.paused  # finished
+    control.requested = NOON
+    assert found(registry, registry.wait_idle) is False  # fails: `paused(reset)` again
+    assert all(found(registry, registry.wait_idle) for _ in range(3))
+    assert tries == ["reseed", "reseed"] and control.state == ControlState(True, "reset", NOON)

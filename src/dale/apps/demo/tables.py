@@ -46,6 +46,7 @@ REASONS = tuple(PauseReason)
 RESET_RESULTS = ("ok", "drain_timeout", "reseed_failed")
 EVENT_KINDS = ("customer_text", "event", "usage", "error")
 HOST_COUNTS = ("live", "in_flight", "transcript_failures", "transcript_full", "reset_failures")
+_ADDED = "transcript_full"  # by migration 0007, with its default (log D144)
 TOKENS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 
 
@@ -87,7 +88,10 @@ host_status = sa.Table(
     "host_status",
     METADATA,
     *_single_row(),
-    *(sa.Column(c, sa.Integer, nullable=False) for c in HOST_COUNTS),
+    *(
+        sa.Column(c, sa.Integer, nullable=False, server_default="0" if c == _ADDED else None)
+        for c in HOST_COUNTS
+    ),
     _at("started_at"),
     _at("updated_at"),
     *_not_negative(*HOST_COUNTS),

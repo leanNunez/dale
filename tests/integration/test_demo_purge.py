@@ -151,6 +151,23 @@ def test_the_expired_transcripts_go_in_short_transactions(
     assert len(commits) == 4  # three batches of at most 2, then the counters on their own
 
 
+def test_a_stop_between_two_batches_ends_the_purge(
+    owner: Engine, engines: dict[str, Engine]
+) -> None:  # the 12a review: the host's stop is checked after each batch
+    for _ in range(5):
+        add(owner, AGES["31 days"])
+    asked = list[bool]()
+
+    def stopped() -> bool:
+        asked.append(True)
+        return True
+
+    gone = transcripts.purge_expired(
+        engines["dale_app"], FrozenClock(NOW), 30, batch=2, stopped=stopped
+    )
+    assert (gone.transcripts, len(refs(owner)), asked) == (2, 3, [True])
+
+
 def test_a_failed_counter_purge_keeps_the_transcripts_deleted(
     owner: Engine, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:  # log D148: the privacy deletion commits before the counters are touched

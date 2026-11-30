@@ -8,9 +8,12 @@ import sqlalchemy as sa
 from dale.brain.infrastructure import tables as t
 
 
-def reset_brain(engine: sa.Engine, company_id: UUID) -> None:
+def reset_brain(bind: sa.Engine | sa.Connection, company_id: UUID) -> None:
     """Deletes conversations, proposals, proposal lines and handoffs of `company_id`, children
-    first, in one transaction. Other companies keep their rows."""
-    with engine.begin() as conn:
-        for table in reversed(t.METADATA.sorted_tables):
-            conn.execute(sa.delete(table).where(table.c.company_id == company_id))
+    first, in one transaction: its own on an engine, the caller's on a connection. Other
+    companies keep their rows."""
+    if isinstance(bind, sa.Engine):
+        with bind.begin() as conn:
+            return reset_brain(conn, company_id)
+    for table in reversed(t.METADATA.sorted_tables):
+        bind.execute(sa.delete(table).where(table.c.company_id == company_id))
