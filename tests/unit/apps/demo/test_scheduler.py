@@ -6,14 +6,15 @@ step 6 answer `demo_paused`; a thread that cannot start raises."""
 
 import logging
 import threading
-from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime, time, timedelta
 
 import pytest
 
 from dale.apps import web_demo
 from dale.apps.demo import reset
-from dale.apps.demo.reset import Scheduler, SchedulerError
+from dale.apps.demo.control import ControlState, ControlWriteError, Outcome, ResetState
+from dale.apps.demo.reset import Drain, Reset, Scheduler, SchedulerError
 from dale.apps.demo.transcripts import Purged
 from dale.channels.web.errors import WebErrorCode
 from tests.support.clocks import Clock, Frozen
@@ -25,10 +26,22 @@ WAIT = 5.0
 
 
 class Registry:
-    """The `Drain` the scheduler sees: a sweep it counts, and the live and in-flight counts."""
+    """The `Drain` the scheduler sees: a counted sweep, live and in-flight counts, idle drains."""
 
     def __init__(self, log: list[str]) -> None:
         self.log, self.live_count, self.flight = log, 4, 1
+
+    def begin_drain(self) -> None:
+        self.log.append("begin_drain")
+
+    def wait_idle(self, timeout: float) -> bool:
+        return True
+
+    def reopen(self) -> None:
+        self.log.append("reopen")
+
+    def end_all(self) -> None:
+        self.log.append("end_all")
 
     def sweep(self) -> None:
         self.log.append("sweep")
@@ -66,8 +79,9 @@ class Steps:
         self._step("purge")
         return Purged(1, 2, 3)
 
-    def reset(self) -> None:
+    def reset(self, drain: Drain, wait: Callable[[float], bool]) -> bool:
         self._step("reset")
+        return True
 
 
 def scheduler(clock: Frozen | None = None) -> tuple[Scheduler, Steps, Registry]:
@@ -200,3 +214,90 @@ def test_a_thread_that_cannot_start_raises(monkeypatch: pytest.MonkeyPatch) -> N
     with pytest.raises(SchedulerError, match=r"^the demo scheduler did not start$"):
         found.start(Registry([]))
     assert not found.alive()
+
+
+class Control:
+    """The control row as the reset sees it (`SqlControl`), in memory: a call named `fail`
+    raises, as a busy or unreachable row does."""
+
+    def __init__(self, last_at: datetime | None = None, requested: datetime | None = None) -> None:
+        self.state = ControlState(False, "initial", NOON)
+        self.last_at, self.requested, self.fail, self.calls = last_at, requested, "", list[str]()
+
+    def reset_state(self) -> ResetState:
+        self._call("read")
+        return ResetState(self.state, self.last_at, self.requested)
+
+    def pause(self, reason: str) -> Outcome:
+        self._call("pause")
+        self.state = ControlState(True, reason, NOON)
+        return Outcome(True, self.state)
+
+    def finish_reset(self, result: str) -> Outcome:
+        self._call(result)
+        self.last_at, self.requested = NOON, None
+        if result == "ok" and self.state.reason == "reset":
+            self.state = ControlState(False, "reset", NOON)
+        return Outcome(True, self.state)
+
+    def _call(self, name: str) -> None:
+        self.calls.append(name)
+        if name == self.fail:
+            raise ControlWriteError("the control row is busy")
+
+
+def nightly(
+    control: Control, now: datetime, monotonic: Clock, at: time = time(4)
+) -> tuple[Reset, list[str]]:
+    log = list[str]()
+    found = Reset(control, lambda: log.append("reseed"), Frozen(now), monotonic, at=at, drain=240.0)
+    return found, log
+
+
+TODAY_4 = datetime(2026, 11, 27, 7, tzinfo=UTC)  # 04:00 of 2026-11-27 in Buenos Aires
+YESTERDAY_4 = TODAY_4 - timedelta(days=1)
+
+
+@pytest.mark.parametrize(
+    ("now", "last", "requested", "due"),
+    [
+        (NOON, YESTERDAY_4, None, True),  # 04:00 was missed: the first tick runs it
+        (TODAY_4 - timedelta(minutes=1), YESTERDAY_4, None, False),
+        (TODAY_4, YESTERDAY_4, None, True),
+        (NOON, TODAY_4, None, False),
+        (NOON, TODAY_4, NOON, True),  # the operator's `reset`
+        (NOON, None, None, True),
+    ],
+)
+def test_a_reset_is_due_from_the_reset_time_or_when_requested(
+    now: datetime, last: datetime | None, requested: datetime | None, due: bool
+) -> None:  # design §6, DD32
+    control = Control(last, requested)
+    found, log = nightly(control, now, Clock())
+    registry = Registry(log)
+    assert found(registry, registry.wait_idle)
+    assert ("reseed" in log) is due and ("pause" in control.calls) is due
+
+
+def test_the_reset_time_is_read_in_buenos_aires() -> None:  # not on the UTC date
+    done = datetime(2026, 11, 27, 2, tzinfo=UTC)  # 23:00 of the 26th there: the last 23:00
+    control = Control(done)
+    found, log = nightly(control, datetime(2026, 11, 28, 1, tzinfo=UTC), Clock(), at=time(23))
+    registry = Registry(log)
+    assert found(registry, registry.wait_idle) and log == []  # 22:00 of the 27th there
+
+
+def test_a_failed_pause_changes_nothing_and_is_tried_again_after_5_minutes() -> None:
+    control, monotonic = Control(), Clock(0.0)
+    found, log = nightly(control, NOON, monotonic)
+    registry = Registry(log)
+    control.fail = "pause"
+    with pytest.raises(ControlWriteError):
+        found(registry, registry.wait_idle)
+    monotonic.now = 299.0
+    assert found(registry, registry.wait_idle)  # not tried yet
+    assert (log, control.calls, control.state.paused) == ([], ["read", "pause"], False)
+    control.fail, monotonic.now = "", 300.0
+    assert found(registry, registry.wait_idle)
+    assert log == ["begin_drain", "end_all", "reseed", "reopen"]
+    assert control.calls[2:] == ["read", "pause", "ok"] and not control.state.paused

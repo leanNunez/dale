@@ -229,7 +229,18 @@ def test_the_cli_deploy_cycle_never_lifts_an_operator_pause(
     assert switch.read() == ControlState(True, "operator", NOW)
 
 
-@pytest.mark.parametrize("argv", [["pause"], ["pause", "--reason", "deploy"], ["resume"]])
+def test_the_cli_asks_the_host_for_a_reset(
+    app: Engine, capsys: pytest.CaptureFixture[str]
+) -> None:  # DD32: the scheduler polls `reset_requested_at`
+    said = f"reset: requested; paused (initial) since {SEEDED.isoformat()}\n"
+    assert cli(capsys, "reset") == (0, said)
+    with app.connect() as conn:
+        assert conn.scalar(sa.select(control.c.reset_requested_at)) == NOW
+
+
+@pytest.mark.parametrize(
+    "argv", [["pause"], ["pause", "--reason", "deploy"], ["resume"], ["reset"]]
+)
 def test_the_cli_exits_non_zero_when_it_cannot_write(
     engines: dict[str, Engine], capsys: pytest.CaptureFixture[str], argv: list[str]
 ) -> None:  # S6.2

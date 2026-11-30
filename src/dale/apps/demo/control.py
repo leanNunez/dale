@@ -15,6 +15,10 @@ check and the write one step, so two writers never act on the same old state; a 
 - `resume()` lifts any pause (the operator's). `resume(r)` lifts only a pause whose reason is
   `r`; a pause with another reason stays.
 - A call that finds the state already as asked changes nothing and succeeds (S6.3).
+- The nightly reset (design §6) reads `reset_state` to decide whether it is due, and
+  `finish_reset` records its result, clears a pending `reset` request and, on `ok`, lifts a
+  pause whose reason is still `reset`, all in one write. The `reset` command only sets
+  `reset_requested_at` (`request_reset`), which the host's scheduler polls (DD32).
 """
 
 import logging
@@ -28,8 +32,8 @@ import sqlalchemy as sa
 from dale.apps.demo.tables import REASONS, PauseReason, control
 from dale.shared.clock import Clock
 
-OPERATOR = PauseReason.OPERATOR
-PAUSE_REASONS = (OPERATOR, PauseReason.RESET, PauseReason.DEPLOY)
+OPERATOR, RESET = PauseReason.OPERATOR, PauseReason.RESET
+PAUSE_REASONS = (OPERATOR, RESET, PauseReason.DEPLOY)
 LOCK_NOT_AVAILABLE = "55P03"  # SQLSTATE of a lock wait past `lock_timeout`
 logger = logging.getLogger(__name__)
 
@@ -58,6 +62,15 @@ class Outcome(NamedTuple):
     state: ControlState
 
 
+class ResetState(NamedTuple):
+    state: ControlState
+    last_at: datetime | None  # when the last reset ended, whatever its result
+    requested_at: datetime | None  # a `reset` command not yet run
+
+
+type Change = Callable[[ControlState, datetime], dict[str, object] | None]  # None: as asked
+
+
 def state_of(row: Any) -> ControlState:
     if row is None:
         raise ControlUnreadableError("the control row is missing")
@@ -69,6 +82,8 @@ def state_of(row: Any) -> ControlState:
 
 _ONE = control.c.id == 1
 _ROW = sa.select(control.c.paused, control.c.reason, control.c.changed_at).where(_ONE)
+_STATE = ("paused", "reason", "changed_at")
+_RESET = _ROW.add_columns(control.c.last_reset_at, control.c.reset_requested_at)
 
 
 class SqlControl:
@@ -76,12 +91,17 @@ class SqlControl:
         self._engine, self._clock = engine, clock
 
     def read(self) -> ControlState:
+        return self.reset_state().state
+
+    def reset_state(self) -> ResetState:
         try:
             with self._engine.connect() as conn:
-                row = conn.execute(_ROW).one_or_none()
+                row = conn.execute(_RESET).one_or_none()
         except Exception as error:
             raise ControlUnreadableError(_failure("read", error)) from None
-        return state_of(row)
+        if row is None:
+            raise ControlUnreadableError("the control row is missing")
+        return ResetState(state_of(row[:3]), row.last_reset_at, row.reset_requested_at)
 
     def paused(self) -> bool:
         """The read before each conversation, turn, press and attempt: unreadable is paused."""
@@ -94,30 +114,48 @@ class SqlControl:
     def pause(self, reason: str = OPERATOR) -> Outcome:
         if reason not in PAUSE_REASONS:
             raise ValueError(f"not a pause reason: {reason}")
-        if reason == OPERATOR:
-            return self._write(lambda s: not (s.paused and s.reason == OPERATOR), True, reason)
-        return self._write(lambda s: not s.paused, True, reason)
+
+        def change(state: ControlState, now: datetime) -> dict[str, object] | None:
+            taken = state.paused and (reason != OPERATOR or state.reason == OPERATOR)
+            return None if taken else {"paused": True, "reason": reason, "changed_at": now}
+
+        return self._write(change)
 
     def resume(self, if_reason: str | None = None) -> Outcome:
-        return self._write(lambda s: s.paused and if_reason in (None, s.reason), False, None)
+        def change(state: ControlState, now: datetime) -> dict[str, object] | None:
+            lifts = state.paused and if_reason in (None, state.reason)
+            return {"paused": False, "changed_at": now} if lifts else None
 
-    def _write(
-        self, applies: Callable[[ControlState], bool], paused: bool, reason: str | None
-    ) -> Outcome:
+        return self._write(change)
+
+    def request_reset(self) -> Outcome:
+        return self._write(lambda s, now: {"reset_requested_at": now})
+
+    def finish_reset(self, result: str) -> Outcome:
+        """Records `result` now and clears a request; an `ok` lifts a pause whose reason is still
+        `reset`, the reset's own, and no other (S11.5)."""
+
+        def change(state: ControlState, now: datetime) -> dict[str, object]:
+            done = {"last_reset_result": result, "last_reset_at": now, "reset_requested_at": None}
+            if result == "ok" and state.paused and state.reason == RESET:
+                return done | {"paused": False, "changed_at": now}
+            return done
+
+        return self._write(change)
+
+    def _write(self, change: Change) -> Outcome:
         try:
             with self._engine.begin() as conn:
                 state = state_of(conn.execute(_ROW.with_for_update()).one_or_none())
-                if not applies(state):
+                if (values := change(state, self._clock.now())) is None:
                     return Outcome(False, state)
-                now, reason = self._clock.now(), reason or state.reason
-                values = {"paused": paused, "reason": reason, "changed_at": now}
                 if conn.execute(sa.update(control).where(_ONE).values(values)).rowcount != 1:
                     raise ControlWriteError("the control row did not change")
         except ControlError as error:
             raise ControlWriteError(str(error)) from None
         except Exception as error:
             raise ControlWriteError(_failure("write", error)) from None
-        return Outcome(True, ControlState(paused, reason, now))
+        return Outcome(True, state_of([values.get(k, getattr(state, k)) for k in _STATE]))
 
 
 def _failure(doing: str, error: Exception) -> str:

@@ -3,6 +3,7 @@
     python -m dale.apps.demo pause [--reason operator|deploy]
     python -m dale.apps.demo resume [--if-reason operator|deploy]
     python -m dale.apps.demo status
+    python -m dale.apps.demo reset
     python -m dale.apps.demo purge --expired | --conversation <reference>
 
 It connects through `DALE_APP_DATABASE_URL` (`dale_app`, which may only read and update the
@@ -13,7 +14,9 @@ control row cannot be read or written (S6.2) or a status field is unknown, 2 on 
 missing or unusable URL or retention setting, or a malformed reference, 3 when
 `resume --if-reason` left a pause with another reason in place, 4 when `status` read every field
 and the demo is paused or the host is not reporting (S6.4), so an alert can watch the exit code
-alone; 1 takes precedence over 4. `purge` exits 0 when it deleted what was asked, also when
+alone; 1 takes precedence over 4. `reset` only asks the host for the nightly reset (it sets
+`reset_requested_at`, which the host's scheduler polls, DD32): 0 when written, 1 when not.
+`purge` exits 0 when it deleted what was asked, also when
 nothing matched (it is idempotent, log D141), and 1 when the store fails. Output holds states,
 reasons, numbers and error classes only, never the URL, a reference or any other value from the
 environment, and never customer text."""
@@ -61,6 +64,7 @@ def parser() -> argparse.ArgumentParser:
         "--if-reason", choices=CLI_REASONS, help="resume only a pause with this reason"
     )
     commands.add_parser("status", help="print the operator's view of the demo")
+    commands.add_parser("reset", help="ask the host to run the nightly reset at its next tick")
     purge = commands.add_parser(
         "purge", help="delete transcripts (O9)"
     ).add_mutually_exclusive_group(required=True)
@@ -106,6 +110,7 @@ def main(
             return 1
         kept = args.command == "resume" and done.state.paused  # a pause with another reason
         said = "done" if done.changed else "not resumed" if kept else "no change"
+        said = "requested" if args.command == "reset" else said
         print(f"{args.command}: {said}; {describe(done.state)}")
         return KEPT if kept else 0
     finally:
@@ -150,4 +155,6 @@ def _purge(
 def _run(control: SqlControl, args: argparse.Namespace) -> Outcome:
     if args.command == "pause":
         return control.pause(args.reason)
+    if args.command == "reset":
+        return control.request_reset()
     return control.resume(args.if_reason)
