@@ -102,11 +102,11 @@ write_compose() {
     "$repo/deploy/compose.yml" > "$state/compose.yml"
 }
 
-# The real Caddyfile plus loopback-only listeners, no admin API, the local CA (never installed
-# into this machine's trust store) and high ports.
+# The real Caddyfile (its admin API already off) plus loopback-only listeners, the local CA
+# (never installed into this machine's trust store) and high ports.
 write_caddyfile() {
   local options
-  printf -v options '\tdefault_bind 127.0.0.1\n\tadmin off\n\tlocal_certs\n\tskip_install_trust\n\thttp_port %s\n\thttps_port %s\n' \
+  printf -v options '\tdefault_bind 127.0.0.1\n\tlocal_certs\n\tskip_install_trust\n\thttp_port %s\n\thttps_port %s\n' \
     "$http_port" "$https_port"
   awk -v options="$options" '!done && $0 == "{" { print; printf "%s", options; done = 1; next }
     { print }' "$repo/deploy/Caddyfile" \

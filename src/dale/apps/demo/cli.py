@@ -12,7 +12,9 @@ stack (import contract 13).
 Exit 0 when the state is as asked or every status field was read and none alerts, 1 when the
 control row cannot be read or written (S6.2) or a status field is unknown, 2 on bad arguments, a
 missing or unusable URL or retention setting, or a malformed reference, 3 when
-`resume --if-reason` left a pause with another reason in place, 4 when `status` read every field
+`resume --if-reason` left a pause with another reason in place, 5 when `resume --if-reason
+deploy` handed its pause to a pending reset (log D172: the deploy succeeded; the reset lifts the
+pause on `ok`), 4 when `status` read every field
 and the demo is paused or the host is not reporting (S6.4), so an alert can watch the exit code
 alone; 1 takes precedence over 4. `reset` only asks the host for the nightly reset (it sets
 `reset_requested_at`, which the host's scheduler polls, DD32): 0 when written, 1 when not.
@@ -39,6 +41,7 @@ from dale.shared.clock import Clock, SystemClock
 URL_VARIABLE = "DALE_APP_DATABASE_URL"
 KEPT = 3  # exit status: `resume --if-reason` found a pause with another reason and kept it
 ALERT = 4  # exit status: `status` read a paused demo or a host not reporting (log D111)
+PENDING = 5  # exit status: `resume --if-reason deploy` handed the pause to a pending reset (D172)
 CLI_REASONS = ("operator", "deploy")  # the reset pauses from inside the host, never from here
 
 
@@ -109,10 +112,12 @@ def main(
             print(f"{args.command} failed: {error}", file=sys.stderr)
             return 1
         kept = args.command == "resume" and done.state.paused  # a pause with another reason
+        handed = kept and done.changed  # a deploy resume handed its pause to a pending reset
         said = "done" if done.changed else "not resumed" if kept else "no change"
         said = "requested" if args.command == "reset" else said
+        said = "not resumed, reset pending" if handed else said
         print(f"{args.command}: {said}; {describe(done.state)}")
-        return KEPT if kept else 0
+        return PENDING if handed else KEPT if kept else 0
     finally:
         engine.dispose()
 

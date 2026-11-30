@@ -5,7 +5,7 @@
 # on a 502 (the host restarting) or an aborted response, drops the client address, port and
 # headers from every entry. No response timeout: the host bounds each turn itself.
 # No forwarded-header setting and no trusted proxy (log D71): the last X-Forwarded-For element
-# is always Caddy's own peer.
+# is always Caddy's own peer. No admin API (log D173): the app shares the host network.
 {
 	log default {
 		format filter {
@@ -18,6 +18,7 @@
 			}
 		}
 	}
+	admin off
 }
 
 {$DALE_DOMAIN} {

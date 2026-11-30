@@ -15,7 +15,9 @@ check and the write one step, so two writers never act on the same old state; a 
   over and asks for the reset again in the same write (log D158), so the reset never lifts a
   pause during a deploy and runs once the deploy resumes.
 - `resume()` lifts any pause (the operator's). `resume(r)` lifts only a pause whose reason is
-  `r`; a pause with another reason stays.
+  `r`; a pause with another reason stays. `resume("deploy")` with a reset pending hands the
+  pause back to `reset` instead (log D172), so the requested reset owns it and lifts it only on
+  `ok`, and the old data is never served between the deploy and that reset.
 - A call that finds the state already as asked changes nothing and succeeds (S6.3).
 - The nightly reset (design §6) reads `reset_state` to decide whether it is due, and
   `finish_reset` records its result, clears a pending `reset` request and, on `ok`, lifts a
@@ -71,7 +73,7 @@ class ResetState(NamedTuple):
     requested_at: datetime | None  # a `reset` command not yet run
 
 
-type Change = Callable[[ControlState, datetime], dict[str, object] | None]  # None: as asked
+type Change = Callable[[ResetState, datetime], dict[str, object] | None]  # None: as asked
 
 
 def state_of(row: Any) -> ControlState:
@@ -102,9 +104,7 @@ class SqlControl:
                 row = conn.execute(_RESET).one_or_none()
         except Exception as error:
             raise ControlUnreadableError(_failure("read", error)) from None
-        if row is None:
-            raise ControlUnreadableError("the control row is missing")
-        return ResetState(state_of(row[:3]), row.last_reset_at, row.reset_requested_at)
+        return _reset_state(row)
 
     def paused(self) -> bool:
         """The read before each conversation, turn, press and attempt: unreadable is paused."""
@@ -118,7 +118,8 @@ class SqlControl:
         if reason not in PAUSE_REASONS:
             raise ValueError(f"not a pause reason: {reason}")
 
-        def change(state: ControlState, now: datetime) -> dict[str, object] | None:
+        def change(row: ResetState, now: datetime) -> dict[str, object] | None:
+            state = row.state
             paused = {"paused": True, "reason": reason, "changed_at": now}
             if reason == DEPLOY and state.paused and state.reason == RESET:
                 return paused | {"reset_requested_at": now}  # the deploy takes it over (D158)
@@ -128,9 +129,12 @@ class SqlControl:
         return self._write(change)
 
     def resume(self, if_reason: str | None = None) -> Outcome:
-        def change(state: ControlState, now: datetime) -> dict[str, object] | None:
-            lifts = state.paused and if_reason in (None, state.reason)
-            return {"paused": False, "changed_at": now} if lifts else None
+        def change(row: ResetState, now: datetime) -> dict[str, object] | None:
+            if not (row.state.paused and if_reason in (None, row.state.reason)):
+                return None
+            if if_reason == DEPLOY and row.requested_at is not None:
+                return {"reason": RESET, "changed_at": now}  # the pending reset's now (D172)
+            return {"paused": False, "changed_at": now}
 
         return self._write(change)
 
@@ -142,7 +146,8 @@ class SqlControl:
         `reset`, the reset's own, and no other (S11.5). A failure after a deploy took the pause
         over keeps the request, so the reset runs again after the deploy (log D158)."""
 
-        def change(state: ControlState, now: datetime) -> dict[str, object]:
+        def change(row: ResetState, now: datetime) -> dict[str, object]:
+            state = row.state
             done = {"last_reset_result": result, "last_reset_at": now, "reset_requested_at": None}
             if result != "ok" and state.reason == DEPLOY:
                 del done["reset_requested_at"]
@@ -155,8 +160,9 @@ class SqlControl:
     def _write(self, change: Change) -> Outcome:
         try:
             with self._engine.begin() as conn:
-                state = state_of(conn.execute(_ROW.with_for_update()).one_or_none())
-                if (values := change(state, self._clock.now())) is None:
+                row = _reset_state(conn.execute(_RESET.with_for_update()).one_or_none())
+                state = row.state
+                if (values := change(row, self._clock.now())) is None:
                     return Outcome(False, state)
                 if conn.execute(sa.update(control).where(_ONE).values(values)).rowcount != 1:
                     raise ControlWriteError("the control row did not change")
@@ -165,6 +171,12 @@ class SqlControl:
         except Exception as error:
             raise ControlWriteError(_failure("write", error)) from None
         return Outcome(True, state_of([values.get(k, getattr(state, k)) for k in _STATE]))
+
+
+def _reset_state(row: Any) -> ResetState:
+    if row is None:
+        raise ControlUnreadableError("the control row is missing")
+    return ResetState(state_of(row[:3]), row.last_reset_at, row.reset_requested_at)
 
 
 def _failure(doing: str, error: Exception) -> str:

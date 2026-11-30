@@ -111,6 +111,15 @@ def test_the_caddyfile_serves_the_domain_over_https_with_the_exposure_settings()
         assert not any(banned in line for line in body)
 
 
+def test_the_caddyfile_turns_the_admin_api_off() -> None:
+    """Log D173: the app runs on the host network, so Caddy's admin API on `localhost:2019`
+    would let it rewrite the proxy; the global options turn it off."""
+    body = lines("deploy/Caddyfile")
+    head = body[: body.index("{$DALE_DOMAIN} {")]
+    assert head[0] == "{" and "admin off" in head
+    assert sum(line.split()[0] == "admin" for line in body) == 1
+
+
 def test_the_caddyfile_forwards_no_client_address_header_and_trusts_no_proxy() -> None:
     """Log D71: the last `X-Forwarded-For` element must always be Caddy's own peer."""
     body = " ".join(lines("deploy/Caddyfile")).lower()
