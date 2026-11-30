@@ -36,11 +36,30 @@ def commit(repo: Path, files: dict[str, str], message: str = "change") -> str:
     return git(repo, "rev-parse", "HEAD")
 
 
+ADR = "docs/decisions/0013-release-eval-criterion.md"
+PRICING = check_release.ROOT / "evals/pricing.toml"
+
+
+def cases(count: int) -> dict[str, str | None]:
+    """`count` case files; `None` removes the default ones past it."""
+    names = (f"evals/cases/case-{i:02}.yaml" for i in range(max(count, 40)))
+    return {name: "x\n" if i < count else None for i, name in enumerate(names)}
+
+
+def make_repo(path: Path, changes: dict[str, str | None]) -> Path:
+    """A base commit holding ADR 0013, 40 case files and the real pricing file, with `changes`
+    applied (`None` leaves a file out)."""
+    path.mkdir(parents=True, exist_ok=True)
+    files = {"README.md": "base\n", ADR: "criterion\n", **cases(40)}
+    files |= {"evals/pricing.toml": PRICING.read_text(encoding="utf-8"), **changes}
+    git(path, "init", "-q", "-b", "dev")
+    commit(path, {name: text for name, text in files.items() if text is not None}, "base")
+    return path
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    git(tmp_path, "init", "-q", "-b", "dev")
-    commit(tmp_path, {"README.md": "base\n"}, "base")
-    return tmp_path
+    return make_repo(tmp_path, {})
 
 
 def base(repo: Path) -> str:
@@ -348,3 +367,168 @@ def test_main_refuses_a_tag_that_is_not_a_version_before_any_git_call(
 def test_main_exits_2_when_git_cannot_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(check_release, "ROOT", tmp_path)  # not a repository
     assert check_release.main([TAG]) == 2
+
+
+GUARDED = [
+    "src/dale/x.py",
+    "evals/cases/x.yaml",
+    "evals/harness/x.py",
+    "evals/conftest.py",
+    "evals/pricing.toml",
+    "migrations/x.py",
+    "db/roles.sql",
+    "uv.lock",
+    "pyproject.toml",
+    ADR,
+    "scripts/check_release.py",
+]
+
+
+def test_only_docs_changed_after_the_report_commit_passes(repo: Path) -> None:
+    """S5.1, with lookalikes of guarded paths and another decision record."""
+    release(repo, (NAME, good(repo)), tag=False)
+    others = ["README.md", "docs/releases/v0.3.md", "docs/decisions/0014-x.md", "src/dale_x.py"]
+    commit(repo, {name: "later\n" for name in [*others, "evals/pricing.toml.bak"]})
+    git(repo, "tag", TAG)
+    assert NAME in check_release.check(repo, TAG)
+
+
+@pytest.mark.parametrize("path", GUARDED)
+def test_a_guarded_path_changed_after_the_report_commit_fails(repo: Path, path: str) -> None:
+    """S5.2 (`src/dale`), S5.4 (`db/roles.sql`) and every other path of design §9."""
+    release(repo, (NAME, good(repo)), tag=False)
+    commit(repo, {path: "changed\n"})
+    git(repo, "tag", TAG)
+    with pytest.raises(ReleaseError, match=f"changed after the report commit: {path}"):
+        check_release.check(repo, TAG)
+
+
+def test_a_guarded_file_renamed_out_of_its_path_fails(repo: Path) -> None:
+    commit(repo, {"db/roles.sql": "grants\n" * 20}, "roles")
+    release(repo, (NAME, edited(good(repo), "commit", git(repo, "rev-parse", "HEAD"))), tag=False)
+    git(repo, "mv", "db/roles.sql", "docs/roles.sql")
+    commit(repo, {})
+    git(repo, "tag", TAG)
+    with pytest.raises(ReleaseError, match=r"changed after the report commit: db/roles\.sql"):
+        check_release.check(repo, TAG)
+
+
+def test_reports_of_an_earlier_release_may_precede_the_criterion(tmp_path: Path) -> None:
+    """S3.1 is about the reports of the tag being released."""
+    repo = make_repo(tmp_path, {ADR: None, f"evals/reports/v0.2-{MODEL}.json": "{}"})
+    criterion = commit(repo, {ADR: "criterion\n"})
+    release(repo, (NAME, edited(good(repo), "commit", criterion)))
+    assert NAME in check_release.check(repo, TAG)
+
+
+def test_a_removed_criterion_record_fails(repo: Path) -> None:
+    release(repo, (NAME, good(repo)), tag=False)
+    git(repo, "rm", "-q", ADR)
+    commit(repo, {})
+    git(repo, "tag", TAG)
+    with pytest.raises(ReleaseError, match=f"changed after the report commit: {ADR}"):
+        check_release.check(repo, TAG)
+
+
+def test_a_report_commit_that_is_not_an_ancestor_fails(repo: Path) -> None:
+    """S5.3: the run executed on a commit of another branch."""
+    git(repo, "checkout", "-q", "-b", "side")
+    side = commit(repo, {"README.md": "side\n"})
+    git(repo, "checkout", "-q", "dev")
+    release(repo, (NAME, edited(good(repo), "commit", side)))
+    with pytest.raises(ReleaseError, match=f"commit {side} is not an ancestor of"):
+        check_release.check(repo, TAG)
+
+
+def test_a_report_commit_missing_from_the_repository_fails(repo: Path) -> None:
+    release(repo, (NAME, edited(good(repo), "commit", "0" * 40)))
+    with pytest.raises(ReleaseError, match=r"commit 0{40} is not a commit of this repository"):
+        check_release.check(repo, TAG)
+
+
+DRIFTS = [
+    ("output = 0.50", "output = 0.51", "standard.output"),
+    ("input = 0.10", 'input = "0.10"', "standard.input is not a number"),
+    ("cache_read = 0.05", "cache_read = 0.06", "long_context.cache_read"),
+    ('retrieved = "2026-11-26"', 'retrieved = "2026-11-25"', "retrieved"),
+    ("_tokens = 100_000", "_tokens = 100_000.0", "threshold of .* is not an integer"),
+]
+
+
+@pytest.mark.parametrize(("old", "new", "message"), DRIFTS)
+def test_a_runtime_price_that_differs_from_the_pricing_file_fails(
+    tmp_path: Path, old: str, new: str, message: str
+) -> None:
+    """S4.6, on the default model's table (the first in the file). The file is changed in the
+    base, so no guarded path changes after the report."""
+    text = PRICING.read_text(encoding="utf-8")
+    assert text.index(old) < text.index("claude-sonnet")
+    repo = make_repo(tmp_path, {"evals/pricing.toml": text.replace(old, new, 1)})
+    release(repo, (NAME, good(repo)))
+    with pytest.raises(ReleaseError, match=message):
+        check_release.check(repo, TAG)
+
+
+def test_no_runtime_prices_for_the_model_fails(repo: Path) -> None:
+    release(repo, (NAME, good(repo)))
+    with pytest.raises(ReleaseError, match=f"no runtime prices for {MODEL}"):
+        check_release.check(repo, TAG, prices={})
+
+
+@pytest.mark.parametrize(
+    "text", ["[models]\n", "models = [\n", None], ids=["no table", "bad", "gone"]
+)
+def test_a_pricing_file_without_the_model_fails(tmp_path: Path, text: str | None) -> None:
+    repo = make_repo(tmp_path, {"evals/pricing.toml": text})
+    release(repo, (NAME, good(repo)))
+    with pytest.raises(ReleaseError, match=r"evals/pricing.toml"):
+        check_release.check(repo, TAG)
+
+
+@pytest.mark.parametrize("count", [41, 39])
+def test_a_case_set_other_than_40_files_fails(tmp_path: Path, count: int) -> None:
+    """S3.2: the criterion names 40 cases."""
+    repo = make_repo(tmp_path, cases(count))
+    release(repo, (NAME, good(repo)))
+    with pytest.raises(ReleaseError, match=f"evals/cases holds {count} case files, not 40"):
+        check_release.check(repo, TAG)
+
+
+@pytest.mark.parametrize("other", ["notes.md", "sub/x.yaml", "sub.yaml/x.yaml"])
+def test_a_case_entry_that_is_not_a_yaml_file_fails(tmp_path: Path, other: str) -> None:
+    repo = make_repo(tmp_path, {**cases(39), f"evals/cases/{other}": "x\n"})
+    release(repo, (NAME, good(repo)))
+    with pytest.raises(ReleaseError, match=f"{other.split('/')[0]} is not a case file"):
+        check_release.check(repo, TAG)
+
+
+def test_a_criterion_record_added_after_the_first_report_fails(tmp_path: Path) -> None:
+    """S3.1: a first run is committed, then ADR 0013, then a passing run on that commit."""
+    repo = make_repo(tmp_path, {ADR: None})
+    release(repo, (NAME, good(repo)), tag=False)
+    criterion = commit(repo, {ADR: "criterion\n"})
+    release(repo, (f"{TAG}-{MODEL}-2.json", edited(good(repo), "commit", criterion)))
+    with pytest.raises(ReleaseError, match=f"ADR 0013's commit {criterion} does not precede"):
+        check_release.check(repo, TAG)
+
+
+def test_a_criterion_record_in_the_report_commit_fails(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path, {ADR: None})
+    (repo / ADR).parent.mkdir(parents=True, exist_ok=True)
+    (repo / ADR).write_text("criterion\n")
+    release(repo, (NAME, good(repo)))
+    with pytest.raises(ReleaseError, match=r"ADR 0013's commit .* does not precede"):
+        check_release.check(repo, TAG)
+
+
+def test_no_criterion_record_fails(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path, {ADR: None})
+    release(repo, (NAME, good(repo)))
+    with pytest.raises(ReleaseError, match="no commit adds docs/decisions/0013"):
+        check_release.check(repo, TAG)
+
+
+@pytest.mark.parametrize("path", check_release.GUARDED)
+def test_every_guarded_path_exists_in_this_repository(path: str) -> None:
+    """A misspelt guarded path would guard nothing."""
+    assert (check_release.ROOT / path).exists()
