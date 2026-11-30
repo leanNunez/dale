@@ -224,6 +224,64 @@ def test_the_startup_checks_name_what_is_wrong(
     assert web_demo.settings_error(company, demo, settings) == error
 
 
+@pytest.mark.parametrize(
+    "base_url",
+    [None, "", "http://127.0.0.1:9099", "http://localhost:9099/", "http://[::1]:9099"],
+    ids=["unset", "empty", "ipv4", "localhost", "ipv6"],
+)
+def test_the_model_url_may_be_unset_or_loopback(base_url: str | None) -> None:  # log D134
+    env = {} if base_url is None else {"ANTHROPIC_BASE_URL": base_url}
+    assert web_demo.model_url_error(env) is None
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://api.example.com",
+        "http://10.0.0.5:9099",
+        "http://127.0.0.1.example.com",
+        "http://localhost.example.com",
+        "http://user@127.0.0.1@example.com",
+        "http://0.0.0.0:9099",
+        "http://127.1",  # loopback to a resolver, but not a spelling we parse
+        "ftp://127.0.0.1",
+        "127.0.0.1:9099",
+        "not a url",
+        "http://[::1",
+    ],
+)
+def test_a_model_url_that_leaves_this_machine_is_refused(base_url: str) -> None:  # log D134
+    error = web_demo.model_url_error({"ANTHROPIC_BASE_URL": base_url})
+    assert error == "ANTHROPIC_BASE_URL must point at this machine in demo mode"
+    assert base_url not in error
+
+
+@pytest.mark.parametrize(
+    "proxy",
+    [form(f"{name}_proxy") for name in ("http", "https", "all") for form in (str.lower, str.upper)],
+)
+def test_a_proxy_with_a_model_url_is_refused(proxy: str) -> None:  # log D134 (the SDK follows it)
+    env = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9099", proxy: "http://proxy.example.com:3128"}
+    error = web_demo.model_url_error(env)
+    assert error == "ANTHROPIC_BASE_URL must not be set together with a proxy variable in demo mode"
+    assert "proxy.example.com" not in error
+
+
+def test_an_empty_proxy_variable_is_no_proxy() -> None:  # log D134 (the SDK ignores it too)
+    env = {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9099", "http_proxy": ""}
+    assert web_demo.model_url_error(env) is None
+
+
+def test_a_proxy_without_a_model_url_is_not_this_checks_business() -> None:  # log D134
+    assert web_demo.model_url_error({"HTTPS_PROXY": "http://proxy.example.com:3128"}) is None
+
+
+def test_a_userinfo_that_looks_like_a_host_does_not_change_the_host() -> None:  # log D134
+    assert (
+        web_demo.model_url_error({"ANTHROPIC_BASE_URL": "http://evil.com@127.0.0.1:9099"}) is None
+    )
+
+
 class Visitors:
     def __init__(self, made: Result[SessionCustomer]) -> None:
         self.made, self.asked = made, list[tuple[str, str]]()

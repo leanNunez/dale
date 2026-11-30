@@ -373,8 +373,12 @@ def served(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, ...]]:
         ({"DALE_WEB_PAGE_DIR": ""}, "DALE_WEB_PAGE_DIR must name a directory$"),
         ({"DALE_WEB_COMPANY": "otra"}, "DALE_WEB_COMPANY must be el-hornero in demo mode$"),
         ({"DALE_DEMO_RETENTION_DAYS": "31"}, "DALE_DEMO_RETENTION_DAYS must be 30, the notice"),
+        (
+            {"ANTHROPIC_BASE_URL": "https://proxy.example.com"},
+            "ANTHROPIC_BASE_URL must point at this machine in demo mode$",
+        ),
     ],
-    ids=["contact", "cap", "drain", "page", "default page", "company", "retention"],
+    ids=["contact", "cap", "drain", "page", "default page", "company", "retention", "model url"],
 )
 def test_demo_mode_exits_2_before_it_builds_anything(
     monkeypatch: pytest.MonkeyPatch,

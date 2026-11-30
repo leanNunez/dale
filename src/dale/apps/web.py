@@ -18,7 +18,8 @@ source checkout's).
 
 `DALE_WEB_MODE` is `local` (default: v0.2 behavior; no demo setting, control row, ledger or
 session is read, O1 S1.2) or `demo` (DD26). Demo mode checks every `DALE_DEMO_*` setting, the
-page directory and `web_demo.settings_error` before it builds anything, then the template
+page directory, `web_demo.settings_error` and `web_demo.model_url_error` (a model base URL must
+be loopback, log D134) before it builds anything, then the template
 customer instead of `DALE_WEB_CUSTOMER`, and serves `web_demo.registry` with the notice and the
 session secret and the transcript sink; any failure exits 2 (1 when the database is unreadable).
 
@@ -151,7 +152,7 @@ def demo_config(env: Mapping[str, str], config: WebSettings) -> DemoSettings:
         raise SettingsError(str(error)) from error
     if not config.page.is_dir():
         raise SettingsError(f"{PAGE_VARIABLE} must name a directory")
-    if refused := web_demo.settings_error(config.company, demo):
+    if refused := web_demo.settings_error(config.company, demo) or web_demo.model_url_error(env):
         raise SettingsError(refused)
     return demo
 
