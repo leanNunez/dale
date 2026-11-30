@@ -245,7 +245,7 @@ def test_under_a_pause_it_did_not_take_the_reset_runs_and_keeps_the_pause(
 
 def test_under_a_deploy_pause_the_reset_waits_for_the_resume(
     world: Engine, caplog: pytest.LogCaptureFixture
-) -> None:  # S11.8
+) -> None:  # S11.8; log D177: the deferral asks for the reset, so the resume hands it the pause
     h = host(world, Client(HELLO))
     talk, switch = opened(h), SqlControl(world, FrozenClock(NOW))
     switch.pause("deploy")
@@ -255,7 +255,8 @@ def test_under_a_deploy_pause_the_reset_waits_for_the_resume(
     assert (h.registry.live(), len(visitors(world)), found.reset_failures) == (1, 1, 1)
     assert control(world) == (True, "deploy", None)
     assert "demo reset deferred: the demo is paused for a deploy" in caplog.messages
-    switch.resume("deploy")
+    assert switch.resume("deploy").state.reason == "reset"  # never open on the old data (D172)
+    assert visitors(world) and control(world) == (True, "reset", None)
     found.tick()
     assert answer(say(h, talk, "Hola"))[1] == "demo_reset" and visitors(world) == []
     assert control(world) == (False, "reset", "ok")
