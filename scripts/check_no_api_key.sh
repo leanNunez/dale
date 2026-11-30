@@ -33,7 +33,11 @@ scan() {
 }
 
 status=0
-scan "$keys" '*.py' '*.sh' '*.toml' '*.yml' '*.yaml' '*.cfg' '*.ini' '*.json' '*.jsonl' || status=$?
+# Packaging files too (log D133): Dockerfiles, env files, the allow-list and everything under
+# deploy/ (extensionless scripts, the Caddyfile). Markdown stays unread.
+scan "$keys" '*.py' '*.sh' '*.toml' '*.yml' '*.yaml' '*.cfg' '*.ini' '*.json' '*.jsonl' \
+  ':(glob)**/Dockerfile' ':(glob)**/.dockerignore' ':(glob)**/.env*' deploy \
+  ':(exclude)*.md' || status=$?
 scan "$sockets" tests || { rc=$?; [ "$rc" -gt "$status" ] && status=$rc; }
 [ "$status" -eq 1 ] && echo "error: key reference or enabled socket found in the files above" >&2
 exit "$status"

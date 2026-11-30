@@ -1,0 +1,29 @@
+# Caddy runs on the host and is the only public listener. The domain is an owner gate (log D14):
+# set DALE_DOMAIN in Caddy's environment. Caddy's HTTP to HTTPS redirect stays on.
+# The privacy page says no IP address or user agent is stored (log D132): no site has a `log`
+# directive, so there is no access log, and the default logger, which still writes the request
+# on a 502 (the host restarting) or an aborted response, drops the client address, port and
+# headers from every entry. No response timeout: the host bounds each turn itself.
+# No forwarded-header setting and no trusted proxy (log D71): the last X-Forwarded-For element
+# is always Caddy's own peer.
+{
+	log default {
+		format filter {
+			wrap json
+			fields {
+				request>remote_ip delete
+				request>remote_port delete
+				request>client_ip delete
+				request>headers delete
+			}
+		}
+	}
+}
+
+{$DALE_DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000"
+	request_body {
+		max_size 16KB
+	}
+	reverse_proxy 127.0.0.1:8000
+}
