@@ -11,7 +11,7 @@ The Review Workload Forecast is right below; the Coverage check is at the end of
 | Estimated changed lines | About 8,500-10,000 authored lines (sum of the slice ceilings: about 10,450), excluding `openspec/`, recordings, reports, lockfiles and generated contract, TS and notice files |
 | 600-line budget risk | Medium from slice RP on (log D107): every remaining slice is planned at 360 lines or fewer, since actuals ran 1.64 times the plan through slice 10b (log D106); about 4,750 planned lines remain (about 7,800 at that ratio). Through slice 11a2 the budget was 400 and the risk High |
 | Chained PRs recommended | Yes |
-| Suggested split | 65 PRs in table order (41 built through 11a2, 24 left after the replan, log D106, D113, D117, D124, D127): 0 → 1a → … → 11a2 → RP → R1a → R1b → R2a → R2b → R2c → R2d → P → 13a → 13a2 → 13b → 13b2 → 13c → 14 → L → 11b → 12a → 12b → 15a → 15b → 15c → 16a → 16b → 17 |
+| Suggested split | 66 PRs in table order (41 built through 11a2, 25 left after the replan, log D106, D113, D117, D124, D127, D136): 0 → 1a → … → 11a2 → RP → R1a → R1b → R2a → R2b → R2c → R2d → P → 13a → 13a2 → 13b → 13b2 → 13c → 14 → L → L2 → 11b → 12a → 12b → 15a → 15b → 15c → 16a → 16b → 17 |
 | Delivery strategy | ask-on-risk |
 | Chain strategy | pending (proposed: feature-branch-chain with `dev` as the tracker branch, as in v0.1 and v0.2) |
 
@@ -93,8 +93,9 @@ Note: through slice 11a2 the budget was 400, and the slices split fourteen times
 | 13b2 | `feat(web): show a state view for each demo code and spent cap` (13b.1-13b.2 state views; split, log D127) | `v03-slice-13b2-state-views` | `v03-slice-13b-page-notice` | 542 | 13b | no | Sonnet high |
 | 13c | `feat(web): serve the privacy page` (moved, log D108) | `v03-slice-13c-privacy` | `v03-slice-13b2-state-views` | 260 | 13b2 | no | Sonnet high |
 | 14 | `build: add the image, Compose and Caddy files` (moved, log D108) | `v03-slice-14-packaging` | `v03-slice-13c-privacy` | 330 | 4 | yes (exposure) | Sonnet high |
-| L | `test: run the image, Caddy and a browser locally` (log D111) | `v03-slice-l-local-run` | `v03-slice-14-packaging` | 240 | 14, 13c, P | no | Sonnet high |
-| 11b | `feat(apps): add transcript purge` (trimmed, log D109) | `v03-slice-11b-purge` | `v03-slice-l-local-run` | 150 | 11a | yes (privacy) | Sonnet high |
+| L | `test: add the local model stub` (split, log D136) | `v03-slice-l-local-run` | `v03-slice-14-packaging` | 305 | 14, P | no | Sonnet high |
+| L2 | `test: run the image, Caddy and a browser locally` (log D111; split, log D136) | `v03-slice-l2-local-script` | `v03-slice-l-local-run` | 445 | L, 13c | no | Sonnet high |
+| 11b | `feat(apps): add transcript purge` (trimmed, log D109) | `v03-slice-11b-purge` | `v03-slice-l2-local-script` | 150 | 11a | yes (privacy) | Sonnet high |
 | 12a | `feat(apps): add the demo scheduler tick` (trimmed, log D109) | `v03-slice-12a-scheduler` | `v03-slice-11b-purge` | 240 | 11a, 9c | no | Opus high |
 | 12b | `feat(apps): add the nightly reset with pause and drain` (rewritten, log D109) | `v03-slice-12b-reset` | `v03-slice-12a-scheduler` | 340 | 12a | yes (no reseed under a live conversation) | Opus high |
 | 15a | `feat(release): check the live report against the pre-registered criterion` (trimmed, log D109) | `v03-slice-15a-report-check` | `v03-slice-12b-reset` | 240 | 1a, 6a | yes (release gate) | Opus high |
@@ -142,7 +143,8 @@ Parallelism: one writer at a time, and all slices stay stacked in table order (s
 | 12 | `uv run pytest tests/unit/apps/demo/test_scheduler.py tests/integration/test_nightly_reset.py` | demo host: `python -m dale.apps.demo reset`, then `status` shows `ok` and an old id gets 410 | `reset.py`, the scheduler start, the new `status` fields |
 | 13 | `cd apps/web && npx vitest --run` and `uv run pytest tests/unit/channels/web/test_page_files.py` | built page served by the demo host in headless Chrome: banner, accept step and `/privacidad` (read-only) under the CSP; no message sent | `apps/web/src` demo components and copy, the privacy page, `page.py` |
 | 14 | `uv run pytest tests/unit/test_deploy_files.py tests/unit/test_no_api_key_script.py` | `docker build` and a local Compose run with a throwaway database (14.4) | `Dockerfile`, `.dockerignore`, `deploy/compose.yml`, `deploy/Caddyfile`, `deploy/db/init.sh` |
-| L | `uv run pytest tests/unit/test_local_demo_run.py` and the stub's test | `scripts/local_demo_run.sh up`, the browser checklist, `logs`, `down` (L.3); no key, no live model | `scripts/local_demo_run.sh`, `scripts/local_model_stub.py`, any seam L.1 logs |
+| L | `uv run pytest tests/unit/test_local_model_stub.py tests/unit/apps/test_web_demo.py` | `python3 scripts/local_model_stub.py --port 9099` and a `curl` to `/v1/messages` (L.2); no key, no live model | `scripts/local_model_stub.py`, the seam of log D134 |
+| L2 | `uv run pytest tests/unit/test_local_demo_run.py` | `scripts/local_demo_run.sh up`, the browser checklist, `logs`, `down` (L.3); no key, no live model | `scripts/local_demo_run.sh` |
 | 15 | `uv run pytest tests/unit/test_check_release.py tests/unit/test_release_workflow.py tests/unit/test_scan_image.py` | `uv run python scripts/check_release.py` against a temporary repository; the real workflow runs only on the GATED tag (17.13) | `check_release.py`, `release.yml`, `workflow_call`, `scan_image.sh` |
 | 16 | `uv run pytest tests/unit/test_dale_deploy.py tests/unit/test_deploy_sh.py` | stub `docker`, `ssh`, `gh`, `curl` and `nc` on `PATH`; the real deploy is GATED (17.14); a failed smoke leaves the demo paused for the runbook's manual rollback (log D109) | `deploy/server/dale-deploy.sh`, `deploy/deploy.sh`, `deploy/smoke.sh` |
 | 17 | `uv run pytest` (full suite), `uv run lint-imports` and the `web` job commands | GATED live run, tag and deploy | `README.md`, `README.es.md`, `docs/runbook.md`, `docs/releases/v0.3.md`, `scripts/latency_report.py`, the privacy page text |
@@ -687,10 +689,12 @@ The domain stays an owner gate (log D14, task 17.6): the Caddyfile reads `{$DALE
 - [x] 14.5 Closing: blind review (focus: nothing listens on a public interface, no key name in any file; log D112 applies), PR body with "Known pending items", size guard output (/ 600).
   - Done 2026-11-30: the blind review found one blocker, folded into `3233a4f` with RED first (log D132): without a `log` directive Caddy's default logger still writes the client address and the User-Agent on a 502 (any request while the host restarts) and on an aborted response, against the privacy page; the global default log now deletes them, probed on `caddy:2` (2.11.9: the 502 line keeps the error, with no address or header). Checked and fine: a visitor cannot choose the last `X-Forwarded-For` element (several, mixed-case and underscore headers sent: the host gets one, holding Caddy's real peer), only `db` publishes a port (`127.0.0.1`), the app binds `127.0.0.1`, an unset `DALE_DOMAIN` fails closed, no secret in a tracked packaging file or in the image. Seven NITs (log D112), not folded: Docker before 28 lets a host on the same L2 network reach a port published on `127.0.0.1` (the runbook of slice 15 requires Docker 28 or later, or a unix socket with no TCP port); Caddy's admin API on `localhost:2019` is reachable from the host-network app (`admin off`, slice 15 or L); `.dockerignore` re-includes whole trees, so an untracked `.env` under `src/` would reach a local build (add `**/.env*`); the key scan misses `Dockerfile.*`, `Containerfile` and `*.env` outside `deploy/` (none tracked); D133 names a tracked `.env.example` that does not exist; PUBLIC keeps CONNECT and TEMPORARY on the `postgres` database; `${DALE_IMAGE:?}` makes every Compose command need it, the rollback stop of slice 15 included. Size guard 342 / 600.
 
-## Phase L: Local run of the image, Caddy and a browser (slice L, ~240 lines)
+## Phase L: Local run of the image, Caddy and a browser (slices L and L2, split from ~240 lines, log D136)
 
 Covers: the first end-to-end run of the whole demo (log D106, D111): G6 (S6.3 local side), G9 (S9.1 local side), O7 (S7.1 in a real browser), W19 (S19.1 in a real browser), O3 (S3.6) and O9 (S9.2) on the captured request log, and the local latency figure for 17.9a.
 Model hint: Sonnet high.
+
+Split (log D136): the work counted 751 / 600, so it is two slices. Slice L (`v03-slice-l-local-run`, about 305 lines) holds the seam of log D134 (a demo host refuses a model base URL that leaves this machine) and the model stub (L.2). Slice L2 (`v03-slice-l2-local-script`, about 445 lines, stacked on L; 11b stacks on L2) holds the script (L.1), and L.3 and L.4 close on it.
 
 Never a live key and never a live model call: the host talks to a local model stub. The owner-gated pieces are stubbed: a local hostname (for example `dale.localhost`) with Caddy's internal CA stands in for the domain (D14) and public TLS, and a placeholder stands in for the privacy contact (13c.3).
 
