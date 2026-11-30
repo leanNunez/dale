@@ -21,6 +21,7 @@ from dale.apps.demo.tables import transcript, transcript_event
 from dale.shared.clock import Clock
 
 type Row = tuple[str, Mapping[str, Any]]  # a kind of `EVENT_KINDS` and its JSON body
+BATCH = 20  # expired transcripts per purge transaction: 10,000 events at the default cap (D148)
 
 
 class Purged(NamedTuple):
@@ -64,14 +65,26 @@ def purge_conversation(engine: sa.Engine, ref: UUID) -> Purged:
         return _purge(conn, transcript.c.conversation_ref == ref)
 
 
-def purge_expired(engine: sa.Engine, clock: Clock, retention_days: int) -> Purged:
+def purge_expired(
+    engine: sa.Engine, clock: Clock, retention_days: int, *, batch: int = BATCH
+) -> Purged:
     """Delete the transcripts that started strictly more than `retention_days` days ago (S9.3:
-    exactly that age is kept; log D141) and the daily counters older than `KEPT_DAYS` business
-    days, in one transaction."""
+    exactly that age is kept; log D141), `batch` heads and their events per transaction, so a
+    backlog never meets the statement timeout at once and what went stays gone if a later batch
+    fails; then the daily counters older than `KEPT_DAYS` business days in a transaction of their
+    own, so a counter failure cannot bring a transcript back (log D148)."""
     cutoff = clock.now() - timedelta(days=retention_days)
+    oldest = sa.select(transcript.c.conversation_ref).where(transcript.c.started_at < cutoff)
+    heads = events = 0
+    while True:
+        with engine.begin() as conn:
+            refs = conn.execute(oldest.limit(batch)).scalars().all()
+            some = _purge(conn, transcript.c.conversation_ref.in_(refs))
+        heads, events = heads + some.transcripts, events + some.events
+        if not refs or len(refs) < batch:
+            break
     with engine.begin() as conn:
-        gone = _purge(conn, transcript.c.started_at < cutoff)
-        return gone._replace(counters=purge_counters(conn, clock))
+        return Purged(heads, events, purge_counters(conn, clock))
 
 
 def _purge(conn: sa.Connection, which: sa.ColumnElement[bool]) -> Purged:
