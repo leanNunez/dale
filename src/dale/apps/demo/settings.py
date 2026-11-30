@@ -111,6 +111,12 @@ def daily_cap(env: Mapping[str, str]) -> int:
     raise DemoSettingsError(f"{CAP} must be an amount of US dollars above 0 and at most {MAX_CAP}")
 
 
+def retention_days(env: Mapping[str, str]) -> int:
+    """The retention the purge applies: the one setting the host also checks against the notice
+    (log D140), so the command and the notice never name two periods."""
+    return _count(env, *COUNTS["retention_days"])
+
+
 def _reset_at(env: Mapping[str, str]) -> time:
     raw = env.get(RESET_AT) or DEFAULT_RESET_AT
     if not re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", raw):

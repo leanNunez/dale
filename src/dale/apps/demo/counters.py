@@ -18,7 +18,7 @@ and an IPv6 address's /64 (log D70); an IPv4-mapped IPv6 address is the IPv4 add
 
 import hmac
 import ipaddress
-from datetime import date
+from datetime import date, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.postgresql import insert
@@ -30,6 +30,7 @@ from dale.shared.clock import Clock
 
 SESSION_CONVERSATIONS, IP_CONVERSATIONS = "session_conversations", "ip_conversations"
 IP_TURNS = "ip_turns"
+KEPT_DAYS = 2  # rows older than this many business days are useless and are purged (log D142)
 
 
 def ip_bucket(ip: str) -> str:
@@ -85,3 +86,9 @@ def _count(day: date, kind: str, subject: bytes, limit: int) -> sa.Executable:
         set_={"count": count + 1},
         where=count < limit,
     ).returning(count)
+
+
+def purge_counters(conn: sa.Connection, clock: Clock) -> int:
+    """Delete the rows of a day more than `KEPT_DAYS` business days ago; how many went."""
+    cutoff = day_of(clock.now()) - timedelta(days=KEPT_DAYS)
+    return conn.execute(sa.delete(counter).where(counter.c.day < cutoff)).rowcount

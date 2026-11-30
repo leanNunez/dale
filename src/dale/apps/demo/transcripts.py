@@ -10,15 +10,25 @@ a key never repeats. Numbers rise within a conversation but are not consecutive.
 import itertools
 import threading
 from collections.abc import Mapping, Sequence
-from typing import Any
+from datetime import timedelta
+from typing import Any, NamedTuple
 from uuid import UUID
 
 import sqlalchemy as sa
 
+from dale.apps.demo.counters import purge_counters
 from dale.apps.demo.tables import transcript, transcript_event
 from dale.shared.clock import Clock
 
 type Row = tuple[str, Mapping[str, Any]]  # a kind of `EVENT_KINDS` and its JSON body
+
+
+class Purged(NamedTuple):
+    """How many rows a purge deleted; counts only, never a value from a row."""
+
+    transcripts: int
+    events: int
+    counters: int = 0
 
 
 class SqlTranscripts:
@@ -46,3 +56,28 @@ class SqlTranscripts:
         ]
         with self._engine.begin() as conn:
             conn.execute(sa.insert(transcript_event), values)
+
+
+def purge_conversation(engine: sa.Engine, ref: UUID) -> Purged:
+    """Delete one conversation's rows (S9.4, S9.6), the head and its events in one transaction."""
+    with engine.begin() as conn:
+        return _purge(conn, transcript.c.conversation_ref == ref)
+
+
+def purge_expired(engine: sa.Engine, clock: Clock, retention_days: int) -> Purged:
+    """Delete the transcripts that started strictly more than `retention_days` days ago (S9.3:
+    exactly that age is kept; log D141) and the daily counters older than `KEPT_DAYS` business
+    days, in one transaction."""
+    cutoff = clock.now() - timedelta(days=retention_days)
+    with engine.begin() as conn:
+        gone = _purge(conn, transcript.c.started_at < cutoff)
+        return gone._replace(counters=purge_counters(conn, clock))
+
+
+def _purge(conn: sa.Connection, which: sa.ColumnElement[bool]) -> Purged:
+    """The events first, by the heads `which` selects, then the heads: the cascade is a backstop."""
+    refs = sa.select(transcript.c.conversation_ref).where(which)
+    events = conn.execute(
+        sa.delete(transcript_event).where(transcript_event.c.conversation_ref.in_(refs))
+    ).rowcount
+    return Purged(conn.execute(sa.delete(transcript).where(which)).rowcount, events)
