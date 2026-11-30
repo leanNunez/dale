@@ -21,8 +21,13 @@ def run(root: Path, *files: tuple[str, str]) -> subprocess.CompletedProcess[str]
 
 
 def test_clean_tree_passes(tmp_path: Path) -> None:
-    result = run(tmp_path, ("src/ok.py", "client = Anthropic()\n"), ("a.yml", "run: pytest\n"))
-    assert result.returncode == 0
+    files = [
+        ("src/ok.py", "client = Anthropic()\n"),
+        ("a.yml", "run: pytest\n"),
+        ("src/t.py", "import secrets\ntoken = secrets.token_hex(8)\n"),
+        ("b.yml", "env:\n  T: ${{ secrets.GITHUB_TOKEN }}\n  U: ${{ github.token }}\n"),
+    ]
+    assert run(tmp_path, *files).returncode == 0
 
 
 @pytest.mark.parametrize(
@@ -86,3 +91,39 @@ def test_unreadable_file_is_an_error_not_a_pass(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "gone.py").symlink_to(tmp_path / "missing.py")  # tracked, unreadable
     assert run(tmp_path).returncode == 2
+
+
+RELEASE = SCRIPT.parents[1] / ".github" / "workflows" / "release.yml"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "K: ${{ secrets.ANTHROPIC_KEY }}",
+        "K: ${{ secrets['ANTHROPIC_KEY'] }}",
+        'K: ${{ secrets[ "anthropic-demo" ] }}',
+        "K: ${{ secrets.CLAUDE_API_KEY }}",
+        # The words in any position of the name, in either syntax.
+        "K: ${{ secrets.DALE_ANTHROPIC_KEY }}",
+        "K: ${{ secrets.CLAUDE_KEY }}",
+        "K: ${{ secrets.MY_API_KEY }}",
+        "K: ${{ secrets.MY_API_KEY_PROD }}",
+        "K: ${{ secrets['X_API_KEY_2'] }}",
+        "K: ${{ secrets.my-api-key }}",
+        "K: ${{ secrets['DALE_ANTHROPIC_KEY'] }}",
+        'K: ${{ secrets["X_CLAUDE"] }}',
+        "K: ${{ secrets['X-API-KEY'] }}",
+        # The whole secret store at once.
+        "K: ${{ toJSON(secrets) }}",
+        "K: ${{ tojson( secrets ) }}",
+    ],
+)
+def test_a_release_workflow_naming_an_anthropic_key_secret_fails(tmp_path: Path, line: str) -> None:
+    """S7.1, with the real release workflow as the fixture: it passes as committed and fails
+    once a step's env names an Anthropic key secret, in either expression syntax."""
+    name = ".github/workflows/release.yml"
+    assert run(tmp_path, (name, RELEASE.read_text())).returncode == 0
+    (tmp_path / name).write_text(RELEASE.read_text() + f"        env:\n          {line}\n")
+    result = guard(tmp_path)
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == [name]

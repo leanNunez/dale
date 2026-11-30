@@ -28,7 +28,7 @@ checked against `TAG` before any git call, a commit read from a report against `
 comes before every path.
 
 Exit codes: 0 the release passes; 1 a check failed (the release must not ship); 2 the check could
-not run (a tag that is not a version name, or a git error).
+not run (a tag that is not a version name, a git error or no git).
 """
 
 from __future__ import annotations
@@ -87,15 +87,18 @@ class GitError(Exception):
 
 
 def git(root: Path, *args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(
-        ["git", "--literal-pathspecs", *args],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="surrogateescape",
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            ["git", "--literal-pathspecs", *args],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
+            check=False,
+        )
+    except OSError as error:  # no git on PATH, or no such root: nothing was checked
+        raise GitError(f"git {args[0]} could not run: {error}") from error
     if result.returncode not in ok:
         raise GitError(f"git {args[0]} failed ({result.returncode}): {result.stderr.strip()}")
     return result

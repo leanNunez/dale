@@ -13,7 +13,12 @@ skip=(':(exclude)openspec' ':(exclude)uv.lock'
   ':(exclude)scripts/check_no_api_key.sh' ':(exclude)tests/unit/test_no_api_key_script.py'
   ':(exclude)tests/unit/test_anthropic_client_args.py')
 # A key/token name assigned, passed, quoted or used as a dict key (not a bare mention).
-keys="anthropic_api_key|anthropic_auth_token|secrets\\.anthropic"
+keys="anthropic_api_key|anthropic_auth_token"
+# A workflow secret whose name holds ANTHROPIC, CLAUDE or API_KEY in any position, in the dot form
+# and the index form (release-gate S7.1), and the whole store at once: toJSON(secrets).
+words="anthropic|claude|api[_-]key"
+keys+="|secrets\\.[a-z0-9_-]*($words)|secrets[[:space:]]*\\[[^]]*($words)"
+keys+="|tojson[[:space:]]*\([[:space:]]*secrets"
 keys+="|(api[_-]key|auth[_-]token)[\"']?[[:space:]]*[]=:,)}]"
 sockets='enable_socket|socket_enabled|force-enable-socket'
 

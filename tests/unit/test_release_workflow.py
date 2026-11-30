@@ -83,18 +83,64 @@ def test_write_permissions_are_packages_on_image_and_contents_on_release_only() 
     assert JOBS["release"]["permissions"] == {"contents": "write"}
 
 
+EXPRESSION = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+TOKEN = re.compile(r"\bsecrets\.GITHUB_TOKEN(?![\w.\[-])")
+
+
+def stray_secret_refs(text: str) -> list[str]:
+    """Each `${{ }}` expression that names `secrets` in any way but exactly `secrets.GITHUB_TOKEN`
+    (the whole store, an index, another name, another case)."""
+    return [
+        expr.strip()
+        for expr in EXPRESSION.findall(text)
+        if re.search(r"\bsecrets\b", TOKEN.sub("", expr), re.IGNORECASE)
+    ]
+
+
+def conditions(doc: dict[Any, Any]) -> list[str]:
+    """The `if:` values, which Actions reads as expressions without `${{ }}`."""
+    found = []
+    for job in doc["jobs"].values():
+        found += [job["if"]] if "if" in job else []
+        found += [s["if"] for s in job.get("steps", []) if "if" in s]
+    return [f"${{{{ {condition} }}}}" for condition in found]
+
+
+@pytest.mark.parametrize(
+    ("text", "stray"),
+    [
+        ("${{ secrets.GITHUB_TOKEN }}", 0),
+        ("a ${{ github.ref_name }} ${{ secrets.GITHUB_TOKEN }}", 0),
+        ("${{ secrets }}", 1),
+        ("${{ toJSON(" + "secrets) }}", 1),
+        ("${{ secrets['X'] }}", 1),
+        ('${{ secrets["GITHUB_TOKEN"] }}', 1),
+        ("${{ secrets.OTHER }}", 1),
+        ("${{ secrets.GITHUB_TOKEN_2 }}", 1),
+        ("${{ secrets.GITHUB_TOKEN.x }}", 1),
+        ("${{ SECRETS.GITHUB_TOKEN }}", 1),
+        ("${{ format('{0}', secrets) }}", 1),
+        ("${{ secrets.GITHUB_TOKEN || secrets.OTHER }}", 1),
+        ("${{\n  secrets.OTHER\n}}", 1),
+        ("${{ secrets.DALE_" + "ANTHROPIC_KEY }}", 1),
+    ],
+)
+def test_the_secret_check_accepts_only_the_workflow_token(text: str, stray: int) -> None:
+    assert len(stray_secret_refs(text)) == stray
+
+
 def test_the_only_credential_is_the_workflow_token_and_nothing_reaches_a_server() -> None:
-    """S7.2 and G7 for every workflow: no other secret, no inherited secrets, no SSH."""
+    """S7.2 and G7 for every workflow: no other secret in any expression, no inherited secrets,
+    no SSH."""
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
         text = path.read_text()
-        assert set(re.findall(r"secrets\s*[.\[]\s*['\"]?[\w-]+", text)) <= {
-            "secrets.GITHUB_TOKEN"
-        }, path.name
         doc = yaml.safe_load(text)
+        assert stray_secret_refs(text) == [], path.name
+        assert stray_secret_refs("\n".join(conditions(doc))) == [], path.name
         assert not [name for name, job in doc["jobs"].items() if "secrets" in job], path.name
         assert "secrets" not in json.dumps(doc[True].get("workflow_call")), path.name
         assert "ssh" not in text.lower(), path.name
-    assert TEXT.count("secrets.GITHUB_TOKEN") == 2  # the GHCR login and the release, nothing else
+    assert TEXT.count("secrets.GITHUB_TOKEN") == 3  # the release check, the GHCR login, the release
 
 
 def test_the_token_is_given_only_to_the_steps_that_use_it() -> None:
@@ -104,7 +150,11 @@ def test_the_token_is_given_only_to_the_steps_that_use_it() -> None:
         for s in steps(name)
         if "secrets." in json.dumps(s.get("env", {}))
     ]
-    assert holders == [("image", "Push to GHCR"), ("release", "Create the release")]
+    assert holders == [
+        ("image", "Refuse a tag that already has a release"),
+        ("image", "Push to GHCR"),
+        ("release", "Create the release"),
+    ]
     assert all("secrets." not in json.dumps(job.get("env", {})) for job in JOBS.values())
 
 
@@ -117,16 +167,34 @@ def test_no_expression_is_written_into_a_shell_step() -> None:
 
 
 def test_every_action_is_pinned_by_a_full_commit_sha() -> None:
-    for name in JOBS:
-        for use in [s["uses"] for s in steps(name) if "uses" in s]:
-            assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", use), (name, use)
+    """In ci.yml too: the release runs it."""
+    for path in sorted(WORKFLOWS.glob("*.y*ml")):
+        doc = yaml.safe_load(path.read_text())
+        for name, job in doc["jobs"].items():
+            for use in [s["uses"] for s in job.get("steps", []) if "uses" in s]:
+                assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", use), (path.name, name, use)
 
 
-def test_every_checkout_keeps_no_credential() -> None:
-    for name in JOBS:
-        for step in steps(name):
-            if step.get("uses", "").startswith("actions/checkout@"):
-                assert step["with"]["persist-credentials"] is False, name
+def test_every_checkout_in_every_workflow_keeps_no_credential() -> None:
+    """None of them pushes or fetches again, so the token is not left in `.git/config`."""
+    seen = 0
+    for path in sorted(WORKFLOWS.glob("*.y*ml")):
+        for name, job in yaml.safe_load(path.read_text())["jobs"].items():
+            for step in job.get("steps", []):
+                if step.get("uses", "").startswith("actions/checkout@"):
+                    assert step["with"]["persist-credentials"] is False, (path.name, name)
+                    seen += 1
+    assert seen >= 12
+
+
+def test_no_step_or_job_fails_open_and_no_release_step_is_conditional() -> None:
+    for path in sorted(WORKFLOWS.glob("*.y*ml")):
+        for name, job in yaml.safe_load(path.read_text())["jobs"].items():
+            assert "continue-on-error" not in job, (path.name, name)
+            for step in job.get("steps", []):
+                assert "continue-on-error" not in step, (path.name, name, step)
+                assert path.name != "release.yml" or "if" not in step, (name, step)
+    assert "|| true" not in TEXT and "set +e" not in TEXT
 
 
 def test_jobs_with_steps_have_a_timeout_and_install_uv_only_to_use_it() -> None:
@@ -226,10 +294,72 @@ def test_the_image_is_scanned_before_it_is_pushed_and_its_digest_is_an_output() 
     keys = ("docker build", "docker export", "scripts/scan_image.sh", "docker push")
     order = [next(i for i, run in enumerate(runs) if key in run) for key in keys]
     assert order == sorted(order)
-    assert runs[order[2]].count("scan_image.sh") == 1
+    assert runs[order[2]].count("scan_image.sh") == 2  # the filesystem and the config
     assert JOBS["image"]["outputs"] == {"digest": "${{ steps.push.outputs.digest }}"}
     [push] = [s for s in steps("image") if s.get("id") == "push"]
     assert "docker push" in push["run"] and "GITHUB_OUTPUT" in push["run"]
+
+
+# Spelled in pieces: the repository's own key guard and gitleaks read this file.
+KEY = "sk-" + "ant-" + "api03-" + "Ab1_-" * 8
+SCAN_LINES = [
+    'bash scripts/scan_image.sh "$rootfs"',
+    'bash scripts/scan_image.sh --config "$image"',
+]
+
+
+def test_the_scan_command_lines_are_pinned_and_cannot_be_ignored() -> None:
+    """The filesystem and the image config (ENV, ARG defaults, LABEL) each get one scan whose
+    failure fails the step."""
+    run = run_of("image", "scan_image.sh")
+    assert [line.strip() for line in run.splitlines() if "scan_image" in line] == SCAN_LINES
+    assert not any(loose in run for loose in ("||", "set +e", "&&", "if "))
+    assert not any(c in line for line in run.splitlines() if "scan_image" in line for c in ";|&")
+
+
+def scan_step(tmp_path: Path, inspect: str, history: str) -> subprocess.CompletedProcess[str]:
+    """The scan step with a stub `docker`: an empty export, the given config, the given history."""
+    (tmp_path / "inspect").write_text(inspect)
+    (tmp_path / "history").write_text(history)
+    log = tmp_path / "docker.log"
+    body = f"""echo "$*" >> {log}
+case "$1" in
+  create) echo cid ;;
+  export) tar -cf - -T /dev/null ;;
+  rm) ;;
+  image) cat {tmp_path}/inspect ;;
+  history) cat {tmp_path}/history ;;
+  *) exit 64 ;;
+esac"""
+    stub(tmp_path / "bin", "docker", body)
+    [step] = [s for s in steps("image") if "scan_image.sh" in s.get("run", "")]
+    env = {"TAG": "v0.3", "REPOSITORY": "Owner/Dale", "RUNNER_TEMP": str(tmp_path)}
+    return bash(step["run"], ROOT, **env, PATH=f"{tmp_path / 'bin'}:/usr/bin:/bin")
+
+
+def test_the_scan_step_reads_the_filesystem_the_config_and_the_history(tmp_path: Path) -> None:
+    result = scan_step(tmp_path, '[{"Config": {"Env": ["PATH=/usr/bin"]}}]', "RUN pip install")
+    assert result.returncode == 0, result.stderr
+    calls = (tmp_path / "docker.log").read_text().splitlines()
+    assert "image inspect ghcr.io/owner/dale:v0.3" in calls
+    assert "history --no-trunc ghcr.io/owner/dale:v0.3" in calls
+
+
+@pytest.mark.parametrize(
+    ("inspect", "history"),
+    [
+        (f'[{{"Config": {{"Env": ["K={KEY}"]}}}}]', "RUN pip install"),
+        (f'[{{"Config": {{"Labels": {{"k": "{KEY}"}}}}}}]', "RUN pip install"),
+        ('[{"Config": {}}]', f"ARG K={KEY}"),
+        ('[{"Config": {}}]', f"ENV K={KEY}"),
+    ],
+)
+def test_a_key_in_the_image_config_or_history_stops_the_step(
+    tmp_path: Path, inspect: str, history: str
+) -> None:
+    result = scan_step(tmp_path, inspect, history)
+    assert result.returncode != 0
+    assert KEY not in result.stdout + result.stderr
 
 
 def stub(bin_dir: Path, name: str, body: str) -> None:
@@ -278,13 +408,27 @@ def test_the_push_step_fails_without_exactly_one_digest(tmp_path: Path, repo_dig
     assert out.read_text() == ""
 
 
-def release_step(tmp_path: Path, digest: str) -> tuple[subprocess.CompletedProcess[str], Path]:
+SHA = "c0" * 20
+TAG_OBJECT = "7a" * 20
+OTHER = "e5" * 20
+
+
+def release_step(
+    tmp_path: Path, digest: str, refs: str = f"{SHA}\trefs/tags/v0.3", git_exit: int = 0
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """The release step with stub `gh` and `git`; `git ls-remote` prints `refs`."""
     log = tmp_path / "gh.log"
     stub(tmp_path / "bin", "gh", f'printf "%s\\0" "$@" > {log}')
+    (tmp_path / "refs").write_text(refs)
+    git_body = (
+        f'printf "%s\\0" "$@" > {tmp_path / "git.log"}; cat {tmp_path / "refs"}; exit {git_exit}'
+    )
+    stub(tmp_path / "bin", "git", git_body)
     [step] = steps("release")
     assert step["name"] == "Create the release"
-    env = {"TAG": "v0.3", "REPOSITORY": "Owner/Dale", "DIGEST": digest, "GH_TOKEN": "t"}
-    return bash(step["run"], tmp_path, **env, PATH=f"{tmp_path / 'bin'}:/usr/bin:/bin"), log
+    env = {"TAG": "v0.3", "REPOSITORY": "Owner/Dale", "DIGEST": digest, "GH_TOKEN": "tok3n"}
+    env |= {"GITHUB_SHA": SHA, "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin"}
+    return bash(step["run"], tmp_path, **env), log
 
 
 def test_the_release_body_holds_the_digest_once(tmp_path: Path) -> None:
@@ -305,3 +449,77 @@ def test_the_release_refuses_a_digest_that_is_not_one_sha256(tmp_path: Path, dig
     result, log = release_step(tmp_path, digest)
     assert result.returncode != 0
     assert not log.exists()
+
+
+@pytest.mark.parametrize(
+    "refs",
+    [
+        f"{SHA}\trefs/tags/v0.3",  # a lightweight tag on this commit
+        f"{TAG_OBJECT}\trefs/tags/v0.3\n{SHA}\trefs/tags/v0.3^{{}}",  # annotated: the peeled line
+    ],
+)
+def test_the_release_goes_ahead_when_the_tag_still_names_this_commit(
+    tmp_path: Path, refs: str
+) -> None:
+    result, log = release_step(tmp_path, DIGEST, refs)
+    assert result.returncode == 0, result.stderr
+    assert log.exists()
+    argv = (tmp_path / "git.log").read_text().split("\0")
+    assert argv[0] == "ls-remote" and "refs/tags/v0.3" in argv and "refs/tags/v0.3^{}" in argv
+    assert "tok3n" not in "".join(argv)  # the token is not in a command line
+
+
+@pytest.mark.parametrize(
+    "refs",
+    [
+        f"{OTHER}\trefs/tags/v0.3",  # a lightweight tag moved
+        f"{SHA}\trefs/tags/v0.3\n{OTHER}\trefs/tags/v0.3^{{}}",  # annotated, peeled elsewhere
+        f"{TAG_OBJECT}\trefs/tags/v0.3",  # an object that is not this commit
+        f"{SHA}\trefs/tags/v0.3-rc1",  # another tag
+        "",  # the tag is gone
+    ],
+)
+def test_the_release_is_refused_when_the_tag_moved_or_is_gone(tmp_path: Path, refs: str) -> None:
+    result, log = release_step(tmp_path, DIGEST, refs)
+    assert result.returncode != 0
+    assert not log.exists()
+
+
+def test_the_release_is_refused_when_the_tag_cannot_be_read(tmp_path: Path) -> None:
+    result, log = release_step(tmp_path, DIGEST, f"{SHA}\trefs/tags/v0.3", git_exit=128)
+    assert result.returncode != 0
+    assert not log.exists()
+
+
+def existing_release_step(
+    tmp_path: Path, body: str
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """The step before the push, with a stub `gh` that behaves as `body` says."""
+    log = tmp_path / "gh.log"
+    stub(tmp_path / "bin", "gh", f'printf "%s " "$@" > {log}\n{body}')
+    [step] = [
+        s for s in steps("image") if s.get("name") == "Refuse a tag that already has a release"
+    ]
+    assert list(steps("image")).index(step) < [s.get("id") for s in steps("image")].index("push")
+    env = {"TAG": "v0.3", "REPOSITORY": "Owner/Dale", "GH_TOKEN": "tok3n"}
+    return bash(step["run"], tmp_path, **env, PATH=f"{tmp_path / 'bin'}:/usr/bin:/bin"), log
+
+
+def test_a_tag_without_a_release_may_be_pushed(tmp_path: Path) -> None:
+    result, log = existing_release_step(tmp_path, "echo 'release not found' >&2; exit 1")
+    assert result.returncode == 0, result.stderr
+    assert log.read_text().split() == ["release", "view", "v0.3", "--repo", "Owner/Dale"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "echo 'title: v0.3'",  # the release exists: a re-run or a moved tag must not push again
+        "echo 'HTTP 502: Bad Gateway' >&2; exit 1",  # unknown outcome: fail closed
+        "exit 4",
+        "exit 1",
+    ],
+)
+def test_a_tag_with_a_release_or_an_unknown_answer_is_not_pushed(tmp_path: Path, body: str) -> None:
+    result, _ = existing_release_step(tmp_path, body)
+    assert result.returncode != 0

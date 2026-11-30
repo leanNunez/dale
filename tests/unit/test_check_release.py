@@ -369,6 +369,13 @@ def test_main_exits_2_when_git_cannot_run(tmp_path: Path, monkeypatch: pytest.Mo
     assert check_release.main([TAG]) == 2
 
 
+def test_main_exits_2_when_git_is_missing(at: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A runner without `git` could not check anything: 2, not a traceback's 1 (review of 15a)."""
+    release(at, (NAME, good(at)))
+    monkeypatch.setenv("PATH", str(at / "no-such-dir"))
+    assert check_release.main([TAG]) == 2
+
+
 GUARDED = [
     "src/dale/x.py",
     "evals/cases/x.yaml",
