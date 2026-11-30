@@ -165,3 +165,14 @@ def test_the_evals_job_is_offline_and_holds_no_credentials() -> None:
 
 def test_only_the_evals_job_replays_the_evals() -> None:
     assert [name for name, job in JOBS.items() if "pytest evals" in json.dumps(job)] == ["evals"]
+
+
+def test_ci_runs_on_prs_on_main_and_dev_and_when_the_release_calls_it() -> None:
+    """Release-gate G2: release.yml reruns this workflow at the tag through `workflow_call`,
+    with no inputs and no secrets; PyYAML reads the `on` key as True."""
+    triggers = yaml.safe_load(WORKFLOW.read_text())[True]
+    assert triggers == {
+        "pull_request": None,
+        "push": {"branches": ["main", "dev"]},
+        "workflow_call": None,
+    }
