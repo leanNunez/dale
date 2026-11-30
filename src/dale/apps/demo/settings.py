@@ -112,9 +112,14 @@ def daily_cap(env: Mapping[str, str]) -> int:
 
 
 def retention_days(env: Mapping[str, str]) -> int:
-    """The retention the purge applies: the one setting the host also checks against the notice
-    (log D140), so the command and the notice never name two periods."""
-    return _count(env, *COUNTS["retention_days"])
+    """The retention the purge applies: the one setting, held to the notice's period as the host
+    holds it (log D140, D148), so the command and the notice never name two periods. The notice
+    is the web channel's (contract 13), so the default stands for it, and a unit test pins the
+    two equal."""
+    variable, notice, _ = COUNTS["retention_days"]
+    if (days := _count(env, *COUNTS["retention_days"])) != notice:
+        raise DemoSettingsError(f"{variable} must be {notice}, the notice's retention")
+    return days
 
 
 def _reset_at(env: Mapping[str, str]) -> time:

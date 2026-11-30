@@ -1,6 +1,7 @@
-"""`purge` on real Postgres as `dale_app` (O9 S9.3, S9.4, S9.6; log D140-D143, D146): the expired
-transcripts and the old daily counters, or one conversation by the reference the page shows;
-output of counts only, a malformed reference or a failed store leaves everything in place."""
+"""`purge` on real Postgres as `dale_app` (O9 S9.3, S9.4, S9.6; log D140-D143, D146, D148): the
+expired transcripts, in short transactions, then the old daily counters, or one conversation by
+the reference the page shows; output of counts only, a retention other than the notice's, a
+malformed reference or a failed store leaves everything in place."""
 
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
@@ -11,6 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy import Engine
 
 from dale.apps.demo import tables as t
+from dale.apps.demo import transcripts
 from dale.apps.demo.cli import URL_VARIABLE, main
 from dale.shared.clock import FrozenClock
 from tests.conftest import role_url
@@ -120,15 +122,48 @@ def test_the_counters_are_kept_by_the_buenos_aires_day(
     assert counter_days(owner) == {date(2026, 11, day) for day in (25, 26, 27, 28)}
 
 
-def test_the_retention_is_the_demo_setting(
-    owner: Engine, capsys: pytest.CaptureFixture[str]
-) -> None:
-    eight, six = add(owner, timedelta(days=8)), add(owner, timedelta(days=6))
-    assert purge(capsys, "--expired", DALE_DEMO_RETENTION_DAYS="7")[0] == 0
-    assert refs(owner) == {six} and eight not in refs(owner)
-    for bad in ("0", "x", "366"):  # a bad setting stops the command before any delete
-        assert purge(capsys, "--expired", DALE_DEMO_RETENTION_DAYS=bad)[0] == 2
-    assert refs(owner) == {six}
+@pytest.mark.parametrize("days", ["7", "31", "0", "x", "366"])
+def test_a_retention_other_than_the_notices_deletes_nothing(
+    owner: Engine, capsys: pytest.CaptureFixture[str], days: str
+) -> None:  # log D148: the host refuses the same setting at startup
+    kept = add(owner, AGES["31 days"])
+    code, said = purge(capsys, "--expired", DALE_DEMO_RETENTION_DAYS=days)
+    assert code == 2 and said.startswith("purge: DALE_DEMO_RETENTION_DAYS must be")
+    assert refs(owner) == {kept}
+
+
+def test_the_expired_transcripts_go_in_short_transactions(
+    owner: Engine, engines: dict[str, Engine]
+) -> None:  # log D148: a backlog never meets the app engine's statement timeout at once
+    app = engines["dale_app"]
+    for _ in range(5):
+        add(owner, AGES["31 days"])
+    recent = add(owner, AGES["29 days"])
+    add_counters(owner, date(2026, 11, 20))
+    commits: list[object] = []
+    counted = commits.append
+    sa.event.listen(app, "commit", counted)
+    try:
+        gone = transcripts.purge_expired(app, FrozenClock(NOW), 30, batch=2)
+    finally:
+        sa.event.remove(app, "commit", counted)
+    assert gone == (5, 10, 1) and refs(owner) == {recent}
+    assert len(commits) == 4  # three batches of at most 2, then the counters on their own
+
+
+def test_a_failed_counter_purge_keeps_the_transcripts_deleted(
+    owner: Engine, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:  # log D148: the privacy deletion commits before the counters are touched
+    def broken(conn: sa.Connection, clock: object) -> int:
+        conn.execute(sa.delete(t.counter))
+        raise sa.exc.OperationalError("DELETE", {}, Exception(TEXT))
+
+    old, recent = add(owner, AGES["31 days"]), add(owner, AGES["29 days"])
+    add_counters(owner, date(2026, 11, 20))
+    monkeypatch.setattr(transcripts, "purge_counters", broken)
+    assert purge(capsys, "--expired") == (1, "purge failed: OperationalError\n")
+    assert refs(owner) == {recent} and old not in refs(owner)
+    assert counter_days(owner) == {date(2026, 11, 20)}  # the counter delete rolled back alone
 
 
 def test_a_conversation_is_deleted_by_its_reference_and_the_others_stay(
