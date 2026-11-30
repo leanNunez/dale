@@ -262,6 +262,11 @@ class DemoRegistry:
             self._sweep()
             return len(self._live)
 
+    def in_flight(self) -> int:
+        """The requests and builds in flight now, for the heartbeat (design §6)."""
+        with self._mutex:
+            return self._requests + self._building
+
     def _admit(
         self, conversation_id: UUID, visitor: Visitor | None, policy: Code | None
     ) -> _Entry | Code:

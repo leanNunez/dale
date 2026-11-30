@@ -4,12 +4,13 @@
   read (unreadable is paused) and then the spend ledger reserves the worst case; a refusal
   sends nothing and the turn ends as `model_unavailable` (log D15). It is read on every
   attempt, never cached, so a pause between two calls of a turn stops the second (S5.3).
-- **Policy** (design §4 step 6). `admit` answers `demo_paused` unless the switch reads running
-  and today's spend leaves room for the reference request; any failure is `demo_paused`. The
+- **Policy** (design §4 step 6). `admit` answers `demo_paused` unless the scheduler thread is
+  alive (design §6: a dead one would never sweep, beat or reset), the switch reads running and
+  today's spend leaves room for the reference request; any failure is `demo_paused`. The
   answer is kept for `ADMIT_SECONDS` on a monotonic clock, under a lock, so any number of
-  requests and probes cost at most one read a second (log D93). The scheduler's liveness joins
-  it in slice 12a. Step 8 (`count_create`, `count_turn`) asks `Counters`, in production the
-  daily SQL counters: a refusal is `rate_limited`, a store error `demo_paused` (O3).
+  requests and probes cost at most one read a second (log D93). Step 8 (`count_create`,
+  `count_turn`) asks `Counters`, in production the daily SQL counters: a refusal is
+  `rate_limited`, a store error `demo_paused` (O3).
 """
 
 import logging
@@ -80,11 +81,13 @@ class Policy:
         reference: ModelRequest,
         counters: Counters,
         *,
+        alive: Callable[[], bool],
         settings: ModelSettings = MODEL_SETTINGS,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._switch, self._ledger, self._reference = switch, ledger, reference
         self._counters, self._settings, self._monotonic = counters, settings, monotonic
+        self._alive = alive  # the scheduler thread's (design §6)
         self._lock = threading.Lock()
         self._kept: tuple[float, WebErrorCode | None] | None = None  # when read, and the answer
 
@@ -96,8 +99,10 @@ class Policy:
             return self._kept[1]
 
     def _read(self) -> WebErrorCode | None:
-        try:  # the switch first: a paused demo reads no ledger
-            if self._switch.paused() or not self._ledger.has_room(self._settings, self._reference):
+        try:  # the scheduler, then the switch: a paused demo reads no ledger
+            if not self._alive() or self._switch.paused():
+                return WebErrorCode.DEMO_PAUSED
+            if not self._ledger.has_room(self._settings, self._reference):
                 return WebErrorCode.DEMO_PAUSED
         except Exception as error:  # fail closed (O4, O5)
             fail_closed(

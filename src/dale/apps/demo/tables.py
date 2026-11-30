@@ -45,7 +45,7 @@ class SpendOutcome(StrEnum):
 REASONS = tuple(PauseReason)
 RESET_RESULTS = ("ok", "drain_timeout", "reseed_failed")
 EVENT_KINDS = ("customer_text", "event", "usage", "error")
-HOST_COUNTS = ("live", "in_flight", "transcript_failures", "reset_failures")
+HOST_COUNTS = ("live", "in_flight", "transcript_failures", "transcript_full", "reset_failures")
 TOKENS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 
 

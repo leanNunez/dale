@@ -1,4 +1,4 @@
-"""`purge` on real Postgres as `dale_app` (O9 S9.3, S9.4, S9.6; log D140-D143): the expired
+"""`purge` on real Postgres as `dale_app` (O9 S9.3, S9.4, S9.6; log D140-D143, D146): the expired
 transcripts and the old daily counters, or one conversation by the reference the page shows;
 output of counts only, a malformed reference or a failed store leaves everything in place."""
 
@@ -77,10 +77,14 @@ def counter_days(owner: Engine) -> set[date]:
 
 
 def purge(
-    capsys: pytest.CaptureFixture[str], *argv: str, role: str = "dale_app", **env: str
+    capsys: pytest.CaptureFixture[str],
+    *argv: str,
+    role: str = "dale_app",
+    now: datetime = NOW,
+    **env: str,
 ) -> tuple[int, str]:
     environment = {URL_VARIABLE: role_url(role), **env}
-    code = main(["purge", *argv], environment, clock=FrozenClock(NOW))
+    code = main(["purge", *argv], environment, clock=FrozenClock(now))
     out, err = capsys.readouterr()
     for secret in (role_url(role), "127.0.0.1", TEXT, "30111222", SESSION.hex(), SUBJECT.hex()):
         assert secret not in out + err
@@ -104,6 +108,16 @@ def test_expired_deletes_the_counters_older_than_two_business_days(
     add_counters(owner, *(date(2026, 11, day) for day in (23, 24, 25, 26, 27)))
     assert purge(capsys, "--expired") == (0, "purge: 0 transcripts, 0 events, 2 counters deleted\n")
     assert counter_days(owner) == {date(2026, 11, day) for day in (25, 26, 27)}
+
+
+def test_the_counters_are_kept_by_the_buenos_aires_day(
+    owner: Engine, capsys: pytest.CaptureFixture[str]
+) -> None:  # log D146: at 01:00 UTC on the 28th it is still the 27th there
+    add_counters(owner, *(date(2026, 11, day) for day in (24, 25, 26, 27, 28)))
+    late = datetime(2026, 11, 28, 1, tzinfo=UTC)
+    said = "purge: 0 transcripts, 0 events, 1 counters deleted\n"
+    assert purge(capsys, "--expired", now=late) == (0, said)
+    assert counter_days(owner) == {date(2026, 11, day) for day in (25, 26, 27, 28)}
 
 
 def test_the_retention_is_the_demo_setting(

@@ -4,6 +4,7 @@ web verdict."""
 
 import inspect
 import re
+import threading
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, ClassVar, NoReturn, cast
@@ -17,6 +18,7 @@ from starlette.testclient import TestClient
 from starlette.types import ASGIApp
 
 from dale.apps import compose, web, web_demo
+from dale.apps.demo import reset
 from dale.apps.demo import settings as demo_settings
 from dale.apps.demo.counters import SqlCounters
 from dale.apps.verifier_runner import (
@@ -443,10 +445,14 @@ def test_demo_mode_serves_a_demo_registry_with_the_notice_and_the_secret(
         stores.append(args)
         return SqlCounters(*args)
 
+    ticks: list[reset.Scheduler] = []
     monkeypatch.setattr(web_demo, "registry", registry)
     monkeypatch.setattr(wiring, "SqlCounters", store)
+    monkeypatch.setattr(reset.Scheduler, "tick", lambda found: ticks.append(found))  # no SQL
     built = served(monkeypatch)
     assert web.main([], erp=lambda engine: cast(ErpFacade, FakeErp())) == 0
+    [scheduler] = ticks  # started on the served registry, stopped when the server returned
+    assert scheduler.drain is built[0][0] and not scheduler.alive()
     [(found, demo, key, sink, contact)] = built
     assert isinstance(found, DemoRegistry) and (demo, key) == (NOTICE, b"k" * 32)
     assert contact == DEMO["DALE_DEMO_PRIVACY_CONTACT"]  # DD41: from the settings only
@@ -458,6 +464,20 @@ def test_demo_mode_serves_a_demo_registry_with_the_notice_and_the_secret(
     assert inspect.signature(real).parameters["counters"].default is None
     [(engine, settings, _)] = stores
     assert isinstance(engine, sa.Engine) and settings.session_secret == b"k" * 32
+
+
+def test_a_demo_scheduler_that_does_not_start_stops_the_host(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:  # design §6: no heartbeat, sweep or purge would ever run
+    class Unstartable(threading.Thread):
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    demo_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(reset, "Thread", Unstartable)
+    assert web.main([], erp=lambda engine: cast(ErpFacade, FakeErp())) == 2
+    assert capsys.readouterr().err == "the demo scheduler did not start\n"
+    assert FakeServer.started == []
 
 
 def test_an_unset_page_dir_keeps_v02_in_local_mode() -> None:
