@@ -4,7 +4,7 @@ step-8 policy and the counters it asks), `startup` (the checks before anything i
 import are re-exported here."""
 
 from dale.apps.web_demo.policy import ADMIT_SECONDS, Counters, Gate, Policy
-from dale.apps.web_demo.startup import settings_error, template
+from dale.apps.web_demo.startup import model_url_error, settings_error, template
 from dale.apps.web_demo.wiring import Transcripts, cost_of, registry, transcripts, visitor_backends
 
 __all__ = [
@@ -14,6 +14,7 @@ __all__ = [
     "Policy",
     "Transcripts",
     "cost_of",
+    "model_url_error",
     "registry",
     "settings_error",
     "template",
