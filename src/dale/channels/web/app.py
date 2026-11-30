@@ -35,6 +35,7 @@ from dale.channels.web.conversations import ConversationRegistry
 from dale.channels.web.demo import Notice, TranscriptSink
 from dale.channels.web.errors import WebErrorCode
 from dale.channels.web.guard import AllowList, RequestGuard
+from dale.channels.web.page import PageFiles
 from dale.channels.web.responses import empty_envelope, envelope_response, error_response
 from dale.channels.web.routes import add_routes
 from dale.channels.web.session import SessionLayer
@@ -78,9 +79,12 @@ def build_api(
     registry: ConversationRegistry,
     demo: Notice | None = None,
     transcripts: TranscriptSink | None = None,
+    contact: str = "",
 ) -> FastAPI:
     """The routes and handlers without the guard (`create_app` adds it). `demo` is the notice of
-    demo mode, which the page reads to show its banner; `None` is local mode (DD42)."""
+    demo mode, which the page reads to show its banner; `None` is local mode (DD42). `contact` is
+    the deletion contact from the settings (a demo host refuses to start without one), which the
+    demo's privacy page states (DD41)."""
     api = FastAPI(
         docs_url=None,
         redoc_url=None,
@@ -119,7 +123,12 @@ def build_api(
     # The mount is the last thing done here: it matches every path, so every route, those of
     # later slices included, must be registered above it.
     if page is not None and page.is_dir():
-        api.mount("/", StaticFiles(directory=page, html=True), name="page")
+        files = (
+            StaticFiles(directory=page, html=True)
+            if demo is None
+            else PageFiles(page, {"retention_days": demo.retention_days, "contact": contact})
+        )
+        api.mount("/", files, name="page")
     return api
 
 
@@ -131,15 +140,16 @@ def create_app(
     demo: Notice | None = None,
     session_key: bytes | None = None,
     transcripts: TranscriptSink | None = None,
+    contact: str = "",
 ) -> RequestGuard:
     """The guarded application. Demo mode (a notice) needs the session key, local mode takes
     none: demo mode adds the guard's client IP step (DD36) and the session layer (DD34).
-    `transcripts` is demo mode's sink; local mode takes none."""
+    `transcripts` is demo mode's sink and `contact` the privacy page's; local mode takes none."""
     if (demo is None) != (session_key is None):
         raise ValueError("demo mode needs a session key, and local mode takes none")
     if demo is None and transcripts is not None:
         raise ValueError("local mode writes no transcripts")
-    app: ASGIApp = build_api(ready, page, registry, demo, transcripts)
+    app: ASGIApp = build_api(ready, page, registry, demo, transcripts, contact)
     if session_key is not None:
         app = SessionLayer(app, session_key)
     return RequestGuard(app, allow, demo=demo is not None)
