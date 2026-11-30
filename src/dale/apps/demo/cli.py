@@ -3,34 +3,52 @@
     python -m dale.apps.demo pause [--reason operator|deploy]
     python -m dale.apps.demo resume [--if-reason operator|deploy]
     python -m dale.apps.demo status
+    python -m dale.apps.demo purge --expired | --conversation <reference>
 
 It connects through `DALE_APP_DATABASE_URL` (`dale_app`, which may only read and update the
-control row, and read the other demo tables) and loads no web stack (import contract 13).
+control row, delete transcripts and counters, and read the other demo tables) and loads no web
+stack (import contract 13).
 Exit 0 when the state is as asked or every status field was read and none alerts, 1 when the
-control row cannot be read or written (S6.2) or a status field is unknown, 2 on bad arguments or
-a missing or unusable URL, 3 when `resume --if-reason` left a pause with another reason in
-place, 4 when `status` read every field and the demo is paused or the host is not reporting
-(S6.4), so an alert can watch the exit code alone; 1 takes precedence over 4. Output holds
-states, reasons, numbers and error classes only, never the URL or any other value from the
-environment."""
+control row cannot be read or written (S6.2) or a status field is unknown, 2 on bad arguments, a
+missing or unusable URL or retention setting, or a malformed reference, 3 when
+`resume --if-reason` left a pause with another reason in place, 4 when `status` read every field
+and the demo is paused or the host is not reporting (S6.4), so an alert can watch the exit code
+alone; 1 takes precedence over 4. `purge` exits 0 when it deleted what was asked, also when
+nothing matched (it is idempotent, log D141), and 1 when the store fails. Output holds states,
+reasons, numbers and error classes only, never the URL, a reference or any other value from the
+environment, and never customer text."""
 
 import argparse
 import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from uuid import UUID
 
 import sqlalchemy as sa
 
 from dale.apps.compose import app_engine
 from dale.apps.demo.control import ControlError, Outcome, SqlControl
-from dale.apps.demo.settings import DemoSettingsError, daily_cap
+from dale.apps.demo.settings import DemoSettingsError, daily_cap, retention_days
 from dale.apps.demo.status import alerting, describe, report
+from dale.apps.demo.transcripts import purge_conversation, purge_expired
 from dale.shared.clock import Clock, SystemClock
 
 URL_VARIABLE = "DALE_APP_DATABASE_URL"
 KEPT = 3  # exit status: `resume --if-reason` found a pause with another reason and kept it
 ALERT = 4  # exit status: `status` read a paused demo or a host not reporting (log D111)
 CLI_REASONS = ("operator", "deploy")  # the reset pauses from inside the host, never from here
+
+
+def reference(raw: str) -> UUID:
+    """A conversation reference as the page shows it: a UUID in its canonical form, in either
+    case. The message never holds the value."""
+    try:
+        parsed = UUID(raw)
+    except ValueError:
+        parsed = None
+    if parsed is None or str(parsed) != raw.lower():
+        raise argparse.ArgumentTypeError("not a conversation reference (a UUID, as the page shows)")
+    return parsed
 
 
 def parser() -> argparse.ArgumentParser:
@@ -43,6 +61,11 @@ def parser() -> argparse.ArgumentParser:
         "--if-reason", choices=CLI_REASONS, help="resume only a pause with this reason"
     )
     commands.add_parser("status", help="print the operator's view of the demo")
+    purge = commands.add_parser(
+        "purge", help="delete transcripts (O9)"
+    ).add_mutually_exclusive_group(required=True)
+    purge.add_argument("--expired", action="store_true", help="older than the retention")
+    purge.add_argument("--conversation", type=reference, metavar="REFERENCE")
     return parser
 
 
@@ -73,6 +96,8 @@ def main(
     try:
         if args.command == "status":
             return _status(engine, clock, env)
+        if args.command == "purge":
+            return _purge(engine, clock, env, args)
         control = SqlControl(engine, clock)
         try:
             done = _run(control, args)
@@ -99,6 +124,27 @@ def _status(engine: sa.Engine, clock: Clock, env: Mapping[str, str]) -> int:
     if any(value is None for _, value in fields):
         return 1
     return ALERT if alerting(fields) else 0
+
+
+def _purge(
+    engine: sa.Engine, clock: Clock, env: Mapping[str, str], args: argparse.Namespace
+) -> int:
+    try:
+        days = retention_days(env) if args.expired else 0
+    except DemoSettingsError as error:
+        print(f"purge: {error}", file=sys.stderr)
+        return 2
+    try:
+        if args.expired:
+            gone = purge_expired(engine, clock, days)
+        else:
+            gone = purge_conversation(engine, args.conversation)
+    except sa.exc.SQLAlchemyError as error:
+        print(f"purge failed: {type(error).__name__}", file=sys.stderr)
+        return 1
+    counters = f", {gone.counters} counters" if args.expired else ""
+    print(f"purge: {gone.transcripts} transcripts, {gone.events} events{counters} deleted")
+    return 0
 
 
 def _run(control: SqlControl, args: argparse.Namespace) -> Outcome:
