@@ -12,7 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy import Engine, create_engine
 
 from dale.apps.compose import app_engine
-from dale.apps.demo.cli import URL_VARIABLE, main
+from dale.apps.demo.cli import PENDING, URL_VARIABLE, main
 from dale.apps.demo.control import (
     ControlState,
     ControlUnreadableError,
@@ -109,6 +109,21 @@ def test_a_deploy_pause_takes_over_a_reset_pause_and_asks_for_the_reset_again(
     assert (switch.read(), requested(app)) == (ControlState(True, "deploy", NOW), NOW)
     switch.finish_reset("ok")
     assert (switch.read(), requested(app)) == (ControlState(True, "deploy", NOW), None)
+
+
+def test_a_deploy_resume_hands_a_pending_reset_its_pause(
+    app: Engine, switch: SqlControl, capsys: pytest.CaptureFixture[str]
+) -> None:  # log D158, D172: no tick of the old data opens between the resume and the reset
+    switch.resume()
+    switch.pause("reset")
+    switch.pause("deploy")  # takes the failed or running reset's pause over
+    assert switch.resume("deploy") == (True, ControlState(True, "reset", NOW))
+    assert requested(app) == NOW  # the reset runs at the next tick and lifts its pause on `ok`
+    switch.pause("deploy")
+    pending = f"resume: not resumed, reset pending; paused (reset) since {NOW.isoformat()}\n"
+    assert cli(capsys, "resume", "--if-reason", "deploy") == (PENDING, pending)
+    assert cli(capsys, "resume")[0] == 0  # the operator's resume still lifts it
+    assert switch.read() == ControlState(False, "reset", NOW)
 
 
 @pytest.mark.parametrize("reason", ["operator", "initial"])

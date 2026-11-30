@@ -120,10 +120,11 @@ def test_caddy_binds_loopback_only_with_no_admin_api_and_keeps_every_directive(r
     local = (run.state / "Caddyfile").read_text()
     for needed in ("default_bind 127.0.0.1", "admin off", "local_certs", "skip_install_trust"):
         assert needed in local
+    assert local.count("admin off") == 1  # the real file's own (log D173)
     assert "http_port 8080" in local and "https_port 8443" in local
     extra = [line for line in local.splitlines() if line not in real.splitlines()]
     assert sorted(line.strip() for line in extra) == sorted(
-        ["default_bind 127.0.0.1", "admin off", "local_certs", "skip_install_trust",
+        ["default_bind 127.0.0.1", "local_certs", "skip_install_trust",
          "http_port 8080", "https_port 8443", "reverse_proxy 127.0.0.1:8001"]
     )  # fmt: skip
     caddy = [call for call in run.calls() if call.startswith("caddy\t")]

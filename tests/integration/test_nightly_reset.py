@@ -274,6 +274,7 @@ def test_a_deploy_over_a_failed_reset_keeps_the_new_host_paused_until_its_resume
     found.tick()  # the new host's first tick: no reseed, and the smoke check sees it paused
     assert visitors(world) and control(world) == (True, "deploy", "reseed_failed")
     switch.resume("deploy")
+    assert control(world) == (True, "reset", "reseed_failed")  # handed back, never open (D172)
     found.tick()
     assert visitors(world) == [] and control(world) == (False, "reset", "ok")
 
