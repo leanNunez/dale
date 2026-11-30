@@ -2,8 +2,11 @@
 # Deploys one released version of Dale on this server (design §9; G8 S8.1 server half, S8.3,
 # S8.5; log D172-D176). Installed root-owned as /opt/dale/dale-deploy; the owner's deploy.sh runs
 #   sudo /opt/dale/dale-deploy <version> <digest>
-# and, once its public smoke check passes, `resume --if-reason deploy` (exit 0, or 5 when a
-# pending reset now holds the pause, log D172). This script never resumes the demo after a start.
+# and, once its public smoke check passes, `sudo /opt/dale/dale-deploy resume <version> <digest>`
+# (log D178, D183), which runs `resume --if-reason deploy` with the image of the `current` record,
+# only when that record is this version and digest and it answers /health, and exits with its
+# status (0, or 5 when a pending reset now holds the pause, log D172). A deploy never resumes the
+# demo after a start.
 #
 # In order: check both arguments (nothing runs on a bad one); refuse Docker before 28, which
 # lets the local network reach ports published on 127.0.0.1; pull the image by digest and by
@@ -47,7 +50,9 @@ digest_pattern='sha256:[0-9a-f]{64}'
 fail() { echo "error: $1" >&2; exit "${2:-1}"; }
 
 # Every argument is checked before anything runs; a bad value is never printed back.
-[ "$#" -eq 2 ] || fail "usage: dale-deploy <version> <digest>" 2
+mode=deploy
+if [ "$#" -eq 3 ] && [ "$1" = resume ]; then mode=resume; shift; fi
+[ "$#" -eq 2 ] || fail "usage: dale-deploy [resume] <version> <digest>" 2
 version="$1" digest="$2"
 [[ "$version" =~ ^${version_pattern}$ ]] || fail "the version must look like v0.3 or v0.3.1" 2
 [[ "$digest" =~ ^${digest_pattern}$ ]] || fail "the digest must be sha256: and 64 hex digits" 2
@@ -106,6 +111,13 @@ healthy() { # the demo host refuses a request with no X-Forwarded-For, so the pr
 }
 
 running="$(record_of current)"
+if [ "$mode" = resume ]; then # after the owner's passing smoke, for the deployed record only
+  [ "$running" = "$new" ] || fail "$version ($digest) is not the current record: nothing resumed"
+  healthy || fail "$version does not answer /health: nothing resumed" # a failed start (D183)
+  resumed=0
+  demo "$image" resume --if-reason deploy || resumed=$?
+  exit "$resumed"
+fi
 server="$(docker version --format '{{.Server.Version}}' || true)"
 if ! [[ "$server" =~ ^([0-9]+)\. ]] || (( 10#${BASH_REMATCH[1]} < 28 )); then
   fail "Docker 28 or later is required: before 28 the local network reaches 127.0.0.1 ports"
