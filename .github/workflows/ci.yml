@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main, dev]
+  workflow_call:  # the release reruns every job at the tagged commit (release-gate G2)
 
 permissions:
   contents: read
