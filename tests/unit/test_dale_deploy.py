@@ -26,6 +26,7 @@ case "$*" in
   *" run -T --rm migrate") exit "${STUB_MIGRATE_EXIT:-0}" ;;
   *"dale.apps.demo pause"*) echo "${STUB_PAUSE_SAID-pause: done; paused (deploy) since now}"
     exit "${STUB_PAUSE_EXIT:-0}" ;;
+  *"dale.apps.demo resume"*) exit "${STUB_RESUME_EXIT:-0}" ;;
 esac
 """
 CURL = """#!/bin/sh
@@ -346,3 +347,53 @@ def test_a_running_app_without_a_current_record_is_refused(deploy: Deploy) -> No
     done = deploy("v0.3", NEW, STUB_RUNNING_APP="3f2a9c\n")  # the state directory was lost
     assert done.returncode == 1 and "current" in done.stderr and deploy.record("current") is None
     assert [argv.split()[0] for _, _, argv in deploy.calls()] == ["version", "compose"]
+
+
+@pytest.mark.parametrize("status", [0, 3, 5])
+def test_resume_lifts_the_deploy_pause_with_the_current_image_and_passes_its_status(
+    deploy: Deploy, status: int
+) -> None:  # the owner's deploy.sh, after a passing smoke (16b, log D178)
+    deploy.deployed("v0.3", NEW)
+    done = deploy("resume", "v0.3", NEW, STUB_RESUME_EXIT=str(status))
+    assert done.returncode == status
+    [(_, _, health), (_, image, argv)] = deploy.calls()  # no pull, pause, migration or start
+    assert "http://127.0.0.1:8000/health" in health and image == f"{REPOSITORY}@{NEW}"
+    assert argv.endswith(
+        "run -T --rm --no-deps app python -m dale.apps.demo resume --if-reason deploy"
+    )
+
+
+def test_resume_of_a_version_that_does_not_answer_health_resumes_nothing(deploy: Deploy) -> None:
+    deploy.deployed("v0.3", NEW)  # a manual resume after a failed start or check (log D183)
+    done = deploy("resume", "v0.3", NEW, STUB_CURL_EXIT="7")
+    assert done.returncode == 1 and called(deploy, "dale.apps.demo") == []
+    assert "nothing resumed" in done.stderr
+
+
+def test_resume_while_a_deploy_runs_is_refused(deploy: Deploy) -> None:
+    deploy.deployed("v0.3", NEW)
+    with (deploy.state / ".lock").open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        done = deploy("resume", "v0.3", NEW)
+    assert done.returncode == 1 and deploy.calls() == []
+
+
+@pytest.mark.parametrize("current", [None, f"v0.2 {NEW}", f"v0.3 {OLD}"])
+def test_resume_refuses_a_version_that_is_not_the_current_record(
+    deploy: Deploy, current: str | None
+) -> None:
+    if current is not None:
+        deploy.deployed(*current.split())
+    done = deploy("resume", "v0.3", NEW)
+    assert done.returncode == 1 and deploy.calls() == [] and "nothing resumed" in done.stderr
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["resume", "v0.3"], ["resume", "v0.3;id", NEW], ["resume", "v0.3", NEW + "\n"],
+     ["resume", "v0.3", NEW, "x"], ["Resume", "v0.3", NEW], ["v0.3", NEW, "resume"]],
+)  # fmt: skip
+def test_resume_checks_every_argument_first(deploy: Deploy, args: list[str]) -> None:
+    deploy.deployed("v0.3", NEW)
+    done = deploy(*args)
+    assert done.returncode == 2 and deploy.calls() == []
