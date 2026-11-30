@@ -134,6 +134,7 @@ def host(
         counters=counters,
         visitors=visitors,
         monotonic=tick,
+        alive=lambda: True,  # the scheduler thread
     )
     allow, ready = AllowList.loopback(8000), web.database_ready(db)
     app = create_app(allow, ready, None, found, NOTICE, SECRET.encode(), transcripts)

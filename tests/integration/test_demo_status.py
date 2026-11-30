@@ -13,6 +13,7 @@ from sqlalchemy import Engine
 
 from dale.apps.demo import tables as t
 from dale.apps.demo.cli import ALERT, URL_VARIABLE, main
+from dale.apps.demo.status import beat
 from dale.shared.clock import FrozenClock
 from tests.conftest import role_url
 from tests.integration.conftest import seed
@@ -54,7 +55,7 @@ def fill(owner: Engine) -> None:
          [(TODAY, OPEN, "reserved", None, None), (TODAY, UNKNOWN, "unknown", UNKNOWN, NOW),
           (TODAY, 9_000, "settled", 100, NOW), (yesterday, 7, "reserved", None, None)]),
         (t.host_status, ("id", *t.HOST_COUNTS, "started_at", "updated_at"),
-         [(1, 2, 1, 3, 0, ago(hours=5), ago(seconds=30))]),
+         [(1, 2, 1, 3, 4, 0, ago(hours=5), ago(seconds=30))]),
         (t.transcript, ("conversation_ref", "started_at"),  # 04:00 UTC is today there, 02:00 not
          [(ref, ago(hours=8)), (old, ago(hours=10))]),
         (t.transcript_event, ("conversation_ref", "seq", "kind", "body", "at"),
@@ -102,7 +103,7 @@ spend this month: 0.420000 USD
 reservations today: open 1 (0.008252 USD), unknown usage 1 (0.165025 USD)
 last reset: ok at 2026-11-27T07:00:00+00:00
 heartbeat: 30 s ago
-host: live 2, in flight 1, transcript failures 3, reset failures 0
+host: live 2, in flight 1, transcript failures 3, transcripts full 4, reset failures 0
 conversations today: 1
 turns today: 5
 errors in the last 24 h: 1
@@ -119,15 +120,17 @@ def test_a_stale_or_missing_heartbeat_reads_host_not_reporting(
     assert "turns today: 0\n" in said  # no counter row yet
     assert "control: paused (initial) since 2026-11-26T12:00:00+00:00\n" in said
     with owner.begin() as conn:
-        beat: dict[str, object] = {
+        row: dict[str, object] = {
             "id": 1,
             "live": 0,
             "in_flight": 0,
             "transcript_failures": 0,
+            "transcript_full": 0,
             "reset_failures": 0,
         }
-        conn.execute(sa.insert(t.host_status).values(beat | {"started_at": NOW, "updated_at": NOW}))
-    counts = "host: live 0, in flight 0, transcript failures 0, reset failures 0"
+        conn.execute(sa.insert(t.host_status).values(row | {"started_at": NOW, "updated_at": NOW}))
+    counts = "host: live 0, in flight 0, "
+    counts += "transcript failures 0, transcripts full 0, reset failures 0"
     for at, heartbeat, stale in [
         (ago(seconds=120), "120 s ago", False),
         (ago(seconds=121), "121 s ago (host not reporting)", True),
@@ -175,3 +178,18 @@ def test_status_exits_4_when_the_demo_is_paused_or_the_host_is_not_reporting(
     with owner.begin() as conn:
         conn.execute(sa.delete(t.control))  # unreadable: 1 takes precedence over 4
     assert status(capsys)[0] == 1
+
+
+def test_status_prints_the_heartbeat_the_host_writes(
+    owner: Engine, engines: dict[str, Engine], capsys: pytest.CaptureFixture[str]
+) -> None:  # design §6, log D123: as `dale_app`, the row is written once and then updated
+    counts = {"live": 2, "in_flight": 1, "transcript_failures": 3, "transcript_full": 4}
+    counts |= {"reset_failures": 5}
+    for at, live in ((ago(seconds=40), 2), (ago(seconds=10), 7)):
+        beat(engines["dale_app"], FrozenClock(at), ago(hours=1), counts | {"live": live})
+    said = status(capsys)[1]
+    assert "heartbeat: 10 s ago\n" in said
+    host = "host: live 7, in flight 1, transcript failures 3, transcripts full 4, reset failures 5"
+    assert f"{host}\n" in said
+    with owner.connect() as conn:
+        assert conn.execute(sa.select(t.host_status.c.started_at)).scalars().all() == [ago(hours=1)]

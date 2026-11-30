@@ -76,10 +76,10 @@ def test_a_request_counts_until_it_ends_also_on_an_exception() -> None:
     with registry.using(talk.id, B) as found:  # refused: nothing runs, nothing counts
         assert found is NOT_FOUND and registry.wait_idle(0)
     with registry.using(talk.id, A):
-        assert not registry.wait_idle(0)
+        assert not registry.wait_idle(0) and registry.in_flight() == 1  # for the heartbeat
         fresh = created(registry, A)  # ends this one, and its request still runs
-        assert not registry.wait_idle(0)
-    assert registry.wait_idle(0)
+        assert not registry.wait_idle(0) and registry.in_flight() == 1
+    assert registry.wait_idle(0) and registry.in_flight() == 0
     with pytest.raises(OSError), registry.using(fresh.id, A):
         raise OSError
     assert registry.wait_idle(0)
@@ -210,7 +210,7 @@ def test_a_build_pending_at_the_drain_delays_wait_idle_and_never_stays_live(fail
         assert factory.progress.wait_for(lambda: factory.built == 1, WAIT)
     registry.begin_drain()
     assert registry.create(B) is PAUSED and factory.built == 1
-    assert not registry.wait_idle(0)  # the build counts in flight
+    assert not registry.wait_idle(0) and registry.in_flight() == 1  # the build counts in flight
     waiting.clear()
     waiter = Waiter(registry)
     assert waiting.wait(WAIT)

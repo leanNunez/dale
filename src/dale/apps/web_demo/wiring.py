@@ -8,7 +8,7 @@
   customer bound. The verifier's run scope is unchanged (R11).
 - **Transcripts** (O9, DD40; log D102, D103). `Transcripts`, the channel's `TranscriptSink`,
   writes each event as sent, one `usage` row per model call priced by `cost_micros` and the
-  reply's `error` code; `failures` is for the heartbeat (slice 12a). `cost_of` prices a request's
+  reply's `error` code; `failures` is for the heartbeat. `cost_of` prices a request's
   calls the same way for its log line (log D105). A conversation's rows stop at `events` (O9
   S9.7; log D121, D123): the write that would pass it, and every later one, is refused, logged
   as a warning and counted in `full` (also for the heartbeat, slice 12a), not in `failures`.
@@ -30,6 +30,7 @@ from dale.apps.demo.control import SqlControl
 from dale.apps.demo.counters import SqlCounters
 from dale.apps.demo.ledger import SqlSpendLedger
 from dale.apps.demo.prices import PRICES
+from dale.apps.demo.reset import Scheduler, nightly
 from dale.apps.demo.settings import DemoSettings
 from dale.apps.demo.spend import cost_micros, reference_request
 from dale.apps.demo.transcripts import Row, SqlTranscripts
@@ -118,6 +119,13 @@ def transcripts(engine: sa.Engine, demo: DemoSettings, clock: Clock) -> Transcri
     return Transcripts(SqlTranscripts(engine, clock), events=demo.transcript_events)
 
 
+def scheduler(engine: sa.Engine, demo: DemoSettings, clock: Clock, sink: Transcripts) -> Scheduler:
+    """The demo's scheduler over the app engine, not started yet: the host starts it on the
+    registry it serves, whose step 6 reads its `alive`. The retention is the one startup holds
+    to the notice's."""
+    return nightly(engine, clock, demo.retention_days, sink)
+
+
 def cost_of(usage: Sequence[Usage], settings: ModelSettings = MODEL_SETTINGS) -> int:
     """A request's model calls at the runtime price, for its log line (design §12)."""
     return sum(cost_micros(used, PRICES[settings.model]) for used in usage)
@@ -159,16 +167,18 @@ def registry(
     counters: Counters | None = None,
     visitors: VisitorCustomers | None = None,
     monotonic: Callable[[], float] = time.monotonic,
+    alive: Callable[[], bool],
 ) -> DemoRegistry:
     """The demo registry for El Hornero. `who` is the template, resolved at startup: its company
     name sets the reference request. `wrap` is the host's `WebBackend` over a composed one.
-    `counters` is the daily SQL counters unless a test passes its own."""
+    `counters` is the daily SQL counters unless a test passes its own. `alive` is the scheduler
+    thread's, which step 6 reads (design §6)."""
     switch = SqlControl(engine, clock)
     ledger = SqlSpendLedger(engine, demo.daily_cap_micros, clock, monotonic=monotonic)
     gate = Gate(switch, ledger)
     reference = reference_request(who.company_name)
     counted = SqlCounters(engine, demo, clock) if counters is None else counters
-    policy = Policy(switch, ledger, reference, counted, monotonic=monotonic)
+    policy = Policy(switch, ledger, reference, counted, alive=alive, monotonic=monotonic)
 
     composed = partial(compose_for, engine, clock=clock, verifier=verifier, channel="web")
 

@@ -4,16 +4,17 @@ connection, so a field that cannot be read shows `unknown` while the others stil
 nothing unread is ever shown as a healthy value. No heartbeat, or one older than two minutes,
 reads "host not reporting", and so does one more than 5 s in the future (a clock skew); the
 host counts are marked stale with either (design §6). The cap is the one this command reads
-from its own settings, and says so.
+from its own settings, and says so. `beat` is the host's side: the scheduler's heartbeat write.
 
 Only states, reasons, times, counts, money and counter kinds are printed: never customer text,
 a session hash, a counter subject (a keyed IP hash), a key or a value from the environment."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.postgresql import insert
 
 from dale.apps.demo import tables as t
 from dale.apps.demo.control import ControlState, state_of
@@ -80,7 +81,7 @@ def report(engine: sa.Engine, clock: Clock, cap: int | None) -> list[Field]:
         if (got := conn.execute(query).one_or_none()) is None:
             return "not reported"
         *counts, beat = got
-        said = "live {}, in flight {}, transcript failures {}, reset failures {}".format(*counts)
+        said = ", ".join(f"{label} {n}" for label, n in zip(_HOST, counts, strict=True))
         fresh = -SKEW <= now - beat <= STALE
         return said if fresh else f"{said} (stale: as of the heartbeat at {_at(beat)})"
 
@@ -126,6 +127,18 @@ def alerting(fields: Sequence[Field]) -> bool:
     return paused or SILENT in (found.get("heartbeat") or "")
 
 
+def beat(engine: sa.Engine, clock: Clock, started_at: datetime, counts: Mapping[str, int]) -> None:
+    """The host's heartbeat (design §6): its counts, one per `HOST_COUNTS` name, its start and
+    now, in the one row, inserted the first time and updated after that."""
+    values: dict[str, object] = {"id": 1, **{name: counts[name] for name in t.HOST_COUNTS}}
+    values |= {"started_at": started_at, "updated_at": clock.now()}
+    statement = insert(t.host_status).values(values)
+    written = {name: statement.excluded[name] for name in values if name != "id"}
+    with engine.begin() as conn:
+        conn.execute(statement.on_conflict_do_update(index_elements=["id"], set_=written))
+
+
+_HOST = ("live", "in flight", "transcript failures", "transcripts full", "reset failures")
 _CONTROL = sa.select(t.control.c.paused, t.control.c.reason, t.control.c.changed_at)
 
 

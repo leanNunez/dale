@@ -99,9 +99,13 @@ class Store:
 COUNTERS = Store()
 
 
+def running() -> bool:  # the scheduler thread is alive
+    return True
+
+
 def policy(switch: Switch, ledger: Ledger) -> tuple[web_demo.Policy, Clock]:
     clock = Clock()
-    return web_demo.Policy(switch, ledger, REQUEST, COUNTERS, monotonic=clock), clock
+    return web_demo.Policy(switch, ledger, REQUEST, COUNTERS, alive=running, monotonic=clock), clock
 
 
 def test_the_gate_reads_the_switch_before_the_ledger_on_every_attempt() -> None:  # O5, S5.3
@@ -169,7 +173,7 @@ def test_a_slow_read_still_serves_the_waiters() -> None:  # log D96: the clock i
     clock, ledger = Clock(), Ledger()
     ledger.hold = True
     ledger.on_read = lambda: setattr(clock, "now", clock.now + 3 * web_demo.ADMIT_SECONDS)
-    found = web_demo.Policy(Switch(), ledger, REQUEST, COUNTERS, monotonic=clock)
+    found = web_demo.Policy(Switch(), ledger, REQUEST, COUNTERS, alive=running, monotonic=clock)
     answers: list[WebErrorCode | None] = []
     threads = [threading.Thread(target=lambda: answers.append(found.admit())) for _ in range(8)]
     for thread in threads:
@@ -182,7 +186,7 @@ def test_a_slow_read_still_serves_the_waiters() -> None:  # log D96: the clock i
 
 def test_a_refusal_of_the_daily_counters_is_rate_limited() -> None:  # O3, log D94, D100
     store, who = Store(), Visitor(b"s" * 32, "203.0.113.7")
-    found = web_demo.Policy(Switch(), Ledger(), REQUEST, store)
+    found = web_demo.Policy(Switch(), Ledger(), REQUEST, store, alive=running)
     assert (found.count_create(who), found.count_turn(who)) == (None, None)
     store.room = False
     limited = WebErrorCode.RATE_LIMITED

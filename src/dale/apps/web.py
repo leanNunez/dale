@@ -54,6 +54,7 @@ from dale.apps.compose import (
     turn_deadline,
 )
 from dale.apps.demo import settings as demo_settings
+from dale.apps.demo.reset import Scheduler, SchedulerError
 from dale.apps.demo.settings import DemoSettings
 from dale.apps.env import names, whole_number
 from dale.apps.verifier_runner import StoredOrder, VerifierVerdict, run_verifier
@@ -299,21 +300,25 @@ def main(argv: Sequence[str] | None = None, erp: Callable[[sa.Engine], ErpFacade
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     engine = app_engine(config.database_url)
+    ticks: Scheduler | None = None
     try:
-        app = served_app(engine, erp(engine), config, demo)
+        app, ticks = served_app(engine, erp(engine), config, demo)
         uvicorn.Server(server_config(app, config.port)).run()
     except StartupError as error:
         print(error.message, file=sys.stderr)
         return error.exit_code
     finally:
+        if ticks is not None:
+            ticks.stop()  # before the engine its tick uses goes
         engine.dispose()
     return 0
 
 
 def served_app(
     engine: sa.Engine, erp: ErpFacade, config: WebSettings, demo: DemoSettings | None
-) -> ASGIApp:
-    """The guarded app of either mode, or a `StartupError` from a failed start check."""
+) -> tuple[ASGIApp, Scheduler | None]:
+    """The guarded app of either mode and, in demo mode, its started scheduler (design §6), or a
+    `StartupError` from a failed start check: a scheduler that does not start exits 2."""
     verifier = partial(run_verifier, database_url=config.verifier_url)
     clock, seconds, ready = SystemClock(), config.turn_seconds, database_ready(engine)
     if demo is None:
@@ -322,12 +327,16 @@ def served_app(
         build = backends(
             engine, config.company, config.customer, AnthropicModel, clock, verifier, seconds
         )
-        return create_app(config.allow, ready, config.page, InMemoryRegistry(build), None, None)
+        local = create_app(config.allow, ready, config.page, InMemoryRegistry(build), None, None)
+        return local, None
     who = web_demo.template(erp, config.company, demo.template_customer)
     if isinstance(who, tuple):
         raise StartupError(*who)
-    found = web_demo.registry(engine, demo, who, ComposedBackend, verifier, seconds, clock)
     sink = web_demo.transcripts(engine, demo, clock)
+    ticks = web_demo.scheduler(engine, demo, clock, sink)
+    found = web_demo.registry(
+        engine, demo, who, ComposedBackend, verifier, seconds, clock, alive=ticks.alive
+    )
     app = create_app(
         config.allow,
         ready,
@@ -338,7 +347,11 @@ def served_app(
         sink,
         demo.privacy_contact,
     )
-    return RequestLog(app, web_demo.cost_of)  # one JSON line per `/v1` request (log D105)
+    try:
+        ticks.start(found)
+    except SchedulerError as error:
+        raise StartupError(2, str(error)) from None
+    return RequestLog(app, web_demo.cost_of), ticks  # one JSON line per `/v1` request (D105)
 
 
 if __name__ == "__main__":
