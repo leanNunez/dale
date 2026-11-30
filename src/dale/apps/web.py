@@ -327,7 +327,16 @@ def served_app(
         raise StartupError(*who)
     found = web_demo.registry(engine, demo, who, ComposedBackend, verifier, seconds, clock)
     sink = web_demo.transcripts(engine, demo, clock)
-    app = create_app(config.allow, ready, config.page, found, NOTICE, demo.session_secret, sink)
+    app = create_app(
+        config.allow,
+        ready,
+        config.page,
+        found,
+        NOTICE,
+        demo.session_secret,
+        sink,
+        demo.privacy_contact,
+    )
     return RequestLog(app, web_demo.cost_of)  # one JSON line per `/v1` request (log D105)
 
 

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Privacidad | Dale</title>
+    <link rel="stylesheet" href="/privacidad/privacidad.css" />
+    <!-- Wording pending the owner's approval (task 13c.3). A change to it bumps NOTICE.version. -->
+  </head>
+  <body>
+    <main>
+      <h1>Privacidad de la demo</h1>
+
+      <h2>Finalidad</h2>
+      <p>
+        Dale es una demo pública: un asistente automático de prueba. Guardamos las conversaciones
+        para revisar cómo responde el asistente y corregir sus fallos.
+      </p>
+
+      <h2>Qué se guarda</h2>
+      <ul>
+        <li>El texto que escribes y las respuestas que ves.</li>
+        <li>Las herramientas que el asistente usó, el veredicto y los códigos de error.</li>
+        <li>El uso del modelo y su costo, la versión del aviso que aceptaste y las horas.</li>
+        <li>Una huella con clave de tu sesión, que no permite recuperar tu identidad.</li>
+      </ul>
+      <p>
+        No se guardan la dirección IP ni el agente de usuario del navegador. La demo usa una sola
+        cookie técnica de sesión.
+      </p>
+      <p>Los datos de la demo son ficticios: no escribas datos personales reales.</p>
+
+      <h2>Cuánto tiempo</h2>
+      <p>Las conversaciones se conservan {{retention_days}} días y luego se borran.</p>
+
+      <h2>Cómo pedir que se borre una conversación</h2>
+      <p>
+        Escribe a <a href="mailto:{{contact}}">{{contact}}</a> e incluye la referencia de la
+        conversación, que la página muestra mientras la conversación está abierta.
+      </p>
+    </main>
+  </body>
+</html>

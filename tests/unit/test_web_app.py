@@ -349,7 +349,7 @@ def test_local_mode_reads_no_demo_setting(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def served(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, ...]]:
-    """What `main` hands `create_app`: the registry, the notice, the key and the demo sink."""
+    """What `main` hands `create_app`: registry, notice, key, sink and the privacy contact."""
     built: list[tuple[object, ...]] = []
 
     def recorded(*args: Any) -> ASGIApp:
@@ -443,8 +443,9 @@ def test_demo_mode_serves_a_demo_registry_with_the_notice_and_the_secret(
     monkeypatch.setattr(wiring, "SqlCounters", store)
     built = served(monkeypatch)
     assert web.main([], erp=lambda engine: cast(ErpFacade, FakeErp())) == 0
-    [(found, demo, key, sink)] = built
+    [(found, demo, key, sink, contact)] = built
     assert isinstance(found, DemoRegistry) and (demo, key) == (NOTICE, b"k" * 32)
+    assert contact == DEMO["DALE_DEMO_PRIVACY_CONTACT"]  # DD41: from the settings only
     assert isinstance(sink, web_demo.Transcripts) and sink.failures == 0  # O9, log D103
     [config] = FakeServer.started  # the request log line is outermost (design §12, log D105)
     assert isinstance(config.app, RequestLog) and config.app._cost is web_demo.cost_of
