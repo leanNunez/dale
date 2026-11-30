@@ -235,6 +235,8 @@ class Control(Protocol):
 
     def pause(self, reason: str) -> Outcome: ...
 
+    def request_reset(self) -> Outcome: ...
+
     def finish_reset(self, result: str) -> Outcome: ...
 
 
@@ -246,8 +248,9 @@ class Reset:
     1. pauses for the reason `reset` if the demo runs; that reason is what makes the pause the
        reset's own (log D151), a crash-left one included. A read or pause that fails changes
        nothing, raises (a reset failure) and is not tried again for `RETRY_SECONDS`. Under
-       `paused(deploy)` it runs no step and counts one failure, then runs at the first check
-       after that pause ends (S11.8);
+       `paused(deploy)` it runs no step, counts one failure and asks for itself
+       (`request_reset`), so the deploy's resume hands it that pause (log D172, D177) and it
+       runs at the next check (S11.8);
     2. drains; on a timeout it records `drain_timeout`, keeps the pause and reopens (the ids
        stay valid, S11.3);
     3. ends every conversation: their ids answer `demo_reset`;
@@ -287,6 +290,7 @@ class Reset:
         if not took.changed and took.state.reason == PauseReason.DEPLOY:
             if self._deferred:
                 return True
+            self._control.request_reset()  # the deploy's resume hands this reset its pause
             self._deferred = True
             log.warning("demo reset deferred: the demo is paused for a deploy")
             return False

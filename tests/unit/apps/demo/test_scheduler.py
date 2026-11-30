@@ -317,7 +317,14 @@ class Control:
 
     def pause(self, reason: str) -> Outcome:
         self._call("pause")
+        if self.state.paused and self.state.reason == "deploy":
+            return Outcome(False, self.state)
         self.state = ControlState(True, reason, NOON)
+        return Outcome(True, self.state)
+
+    def request_reset(self) -> Outcome:
+        self._call("request")
+        self.requested = NOON
         return Outcome(True, self.state)
 
     def finish_reset(self, result: str) -> Outcome:
@@ -364,6 +371,19 @@ def test_a_reset_is_due_from_the_reset_time_or_when_requested(
     registry = Registry(log)
     assert found(registry, registry.wait_idle)
     assert ("reseed" in log) is due and ("pause" in control.calls) is due
+
+
+def test_a_reset_deferred_by_a_deploy_asks_for_itself_once() -> None:  # S11.8, log D177
+    control = Control(YESTERDAY_4)
+    control.state, control.fail = ControlState(True, "deploy", NOON), "request"
+    found, log = nightly(control, NOON, Clock())
+    registry = Registry(log)
+    with pytest.raises(ControlWriteError):
+        found(registry, registry.wait_idle)
+    control.fail = ""
+    assert found(registry, registry.wait_idle) is False  # asked again: one deferral counted
+    assert found(registry, registry.wait_idle) and found(registry, registry.wait_idle)
+    assert (control.calls.count("request"), control.requested, log) == (2, NOON, [])
 
 
 def test_the_reset_time_is_read_in_buenos_aires() -> None:  # not on the UTC date
