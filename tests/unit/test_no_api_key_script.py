@@ -39,6 +39,15 @@ def test_clean_tree_passes(tmp_path: Path) -> None:
         ("evals/recordings/c/run-1.jsonl", '{"headers": {"api_key": "x"}}\n'),  # recordings
         (".github/workflows/ci.yml", "env:\n  K: ${{ secrets.ANTHROPIC_API_KEY }}\n"),
         ("tests/test_db.py", "from pytest_socket import enable_socket\n"),
+        ("Dockerfile", "ENV ANTHROPIC_API_KEY=x\n"),
+        ("docker/Dockerfile", "ARG ANTHROPIC_AUTH_TOKEN=x\n"),
+        ("deploy/Caddyfile", "header X-Key {$ANTHROPIC_API_KEY}\n"),
+        (".env", "ANTHROPIC_API_KEY=x\n"),
+        (".env.example", "ANTHROPIC_API_KEY=\n"),
+        ("deploy/.env.local", "api_key=x\n"),
+        (".dockerignore", "ANTHROPIC_API_KEY\n"),
+        ("deploy/dale-deploy", "export ANTHROPIC_API_KEY=x\n"),
+        ("deploy/server/dale-deploy", "token=$secrets.anthropic\n"),
     ],
 )
 def test_bypasses_fail_and_only_the_file_name_is_printed(
@@ -59,6 +68,16 @@ def test_openspec_and_the_guards_own_files_are_not_scanned(tmp_path: Path) -> No
         ("openspec/notes.json", '{"api_key": 1}\n'),
         ("scripts/check_no_api_key.sh", "ANTHROPIC_API_KEY\n"),
         ("tests/unit/test_no_api_key_script.py", "enable_socket\n"),
+    ]
+    assert run(tmp_path, *files).returncode == 0
+
+
+def test_markdown_is_not_read_even_under_deploy(tmp_path: Path) -> None:
+    files = [
+        ("docs/runbook.md", "ANTHROPIC_API_KEY=x\n"),
+        ("deploy/README.md", "ANTHROPIC_API_KEY=x\n"),
+        ("deploy/Caddyfile", "reverse_proxy 127.0.0.1:8000\n"),
+        ("Dockerfile", "ENV PATH=/app/.venv/bin:$PATH\n"),
     ]
     assert run(tmp_path, *files).returncode == 0
 

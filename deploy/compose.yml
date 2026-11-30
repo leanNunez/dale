@@ -1,0 +1,68 @@
+# Dale on one server (design §9, DD44). Caddy runs on the host and proxies to 127.0.0.1:8000.
+# The root-only files /etc/dale/{app,owner,db}.env hold every password and the demo key.
+# DALE_IMAGE is the released image by digest (ghcr.io/<owner>/dale@sha256:...): the deploy
+# script passes it, and Compose refuses to start without it.
+name: dale
+
+services:
+  db:
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5432:5432"
+    env_file:
+      - /etc/dale/db.env
+    volumes:
+      - dale-pgdata:/var/lib/postgresql/data
+      - ./db/init.sh:/docker-entrypoint-initdb.d/10-dale.sh:ro
+      - ../db/roles.sql:/dale/roles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d dale"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    image: ${DALE_IMAGE:?set DALE_IMAGE to the released image, by digest}
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 270s
+    env_file:
+      - /etc/dale/app.env
+    depends_on:
+      db:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
+
+  migrate:
+    image: ${DALE_IMAGE:?set DALE_IMAGE to the released image, by digest}
+    profiles:
+      - ops
+    network_mode: host
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    env_file:
+      - /etc/dale/owner.env
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  dale-pgdata:
