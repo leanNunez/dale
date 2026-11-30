@@ -17,6 +17,12 @@ non-empty `snapshot_ids`, the four `gates` (and no other) at 0, the counters the
 (`false_confirmations`, `unexpected_writes`, `unverifiable_runs`) at 0, `metrics.pass_3.cases`
 equal to 40 and `metrics.pass_3.cases_all_passed` from 35 to 40.
 
+Then the history and the tree (G3 S3.1, S3.2; G4 S4.6; G5): the report's commit is an ancestor
+of the checked commit; every commit that adds ADR 0013 is a strict ancestor of every commit that
+adds a report of the tag; no path of `GUARDED` differs between the report's commit and the checked
+commit; `evals/cases` holds exactly 40 `*.yaml` files; and the runtime prices of the model equal
+its table in the committed `evals/pricing.toml`.
+
 Git runs with a fixed argv and no shell, in the repository root taken from this file; the tag is
 checked against `TAG` before any git call, a commit read from a report against `COMMIT`, and `--`
 comes before every path.
@@ -32,9 +38,14 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
+from collections.abc import Mapping
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, NoReturn
 
+from dale.apps.demo.prices import PRICES, ModelPrices
 from dale.brain.application.model_port import MODEL_SETTINGS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +57,25 @@ GATES = ("false_confirmations", "disallowed_writes", "unverifiable_runs", "gauch
 REPEATED = ("false_confirmations", "unexpected_writes", "unverifiable_runs")
 CASES = 40  # ADR 0013: the criterion holds only for a set of exactly 40 cases
 MIN_PASS_3 = 35  # ADR 0013: at least 35 of the 40 cases pass all three runs
+ADR = "docs/decisions/0013-release-eval-criterion.md"
+PRICING = "evals/pricing.toml"
+TIERS = ("standard", "long_context")
+TIER_PRICES = ("input", "output", "cache_write_5m", "cache_read")
+# Design §9: what can change a model request, a tool, a business rule or the grading. This file
+# is one of them. Exact paths, read literally: a renamed or deleted record counts as a change.
+GUARDED = (
+    "src/dale",
+    "evals/cases",
+    "evals/harness",
+    "evals/conftest.py",
+    PRICING,
+    "migrations",
+    "db/roles.sql",
+    "uv.lock",
+    "pyproject.toml",
+    ADR,
+    "scripts/check_release.py",
+)
 
 
 class ReleaseError(Exception):
@@ -206,8 +236,105 @@ def check_report(report: Report, tag: str, model: str) -> tuple[str, int]:
     return commit, passed
 
 
+def is_ancestor(root: Path, older: str, newer: str) -> bool:
+    return git(root, "merge-base", "--is-ancestor", older, newer, ok=(0, 1)).returncode == 0
+
+
+def adding_commits(root: Path, rev: str, path: str, tag: str | None = None) -> list[str]:
+    """The commits in `rev`'s history that add `path` (with `tag`, a report of the tag in it)."""
+    log = ["log", "--diff-filter=A", "--name-only", "--format=commit %H", rev, "--", path]
+    found: list[str] = []
+    current = ""
+    for line in git(root, *log).stdout.splitlines():
+        if line.startswith("commit "):
+            current = line.removeprefix("commit ")
+        elif line and (tag is None or line.startswith(f"{REPORTS}/{tag}-")):
+            found += [current] if current not in found else []
+    return found
+
+
+def check_history(root: Path, commit: str, rev: str, tag: str) -> None:
+    exists = git(root, "cat-file", "-e", f"{commit}^{{commit}}", ok=(0, 1, 128))
+    if exists.returncode != 0:
+        raise ReleaseError(f"the report's commit {commit} is not a commit of this repository")
+    if not is_ancestor(root, commit, rev):
+        raise ReleaseError(f"the report's commit {commit} is not an ancestor of {rev} (G5 S5.3)")
+    criteria, reports = adding_commits(root, rev, ADR), adding_commits(root, rev, REPORTS, tag)
+    if not criteria or not reports:
+        raise ReleaseError(f"no commit adds {ADR}, or none adds a {tag} report, in {rev}")
+    for criterion in criteria:
+        for report in reports:
+            if criterion == report or not is_ancestor(root, criterion, report):
+                raise ReleaseError(
+                    f"ADR 0013's commit {criterion} does not precede the report commit {report}"
+                )
+
+
+def check_tree(root: Path, commit: str, rev: str) -> None:
+    diff = ["diff", "-z", "--name-only", "--no-renames", commit, rev, "--", *GUARDED]
+    if changed := [path for path in git(root, *diff).stdout.split("\0") if path]:
+        raise ReleaseError(f"changed after the report commit: {', '.join(changed)}")
+    entries = git(root, "ls-tree", "-z", rev, "--", "evals/cases/").stdout.split("\0")
+    files = 0
+    for entry in filter(None, entries):
+        kind, path = entry.split(" ")[1], entry.split("\t", 1)[1]
+        if kind != "blob" or not path.endswith(".yaml"):
+            raise ReleaseError(f"{path.removeprefix('evals/cases/')} is not a case file")
+        files += 1
+    if files != CASES:
+        raise ReleaseError(f"evals/cases holds {files} case files, not {CASES} (G3 S3.2)")
+
+
+def _price(value: object, where: str) -> Decimal:
+    if type(value) not in (int, float):
+        raise ReleaseError(f"{PRICING}: {where} is not a number")
+    return Decimal(str(value))
+
+
+def eval_prices(text: str, model: str) -> dict[str, object]:
+    """The model's table in the pricing file, flattened like `runtime_prices`."""
+    try:
+        table = tomllib.loads(text)["models"][model]
+        flat: dict[str, object] = {
+            "threshold": table["long_context_threshold_tokens"],
+            "retrieved": date.fromisoformat(table["source"]["retrieved"]),
+        }
+        for tier in TIERS:
+            for name in TIER_PRICES:
+                flat[f"{tier}.{name}"] = _price(table[tier][name], f"{tier}.{name}")
+    except (tomllib.TOMLDecodeError, KeyError, TypeError, ValueError) as error:
+        raise ReleaseError(f"{PRICING} has no readable table for {model} ({error!r})") from None
+    if type(flat["threshold"]) is not int:
+        raise ReleaseError(f"{PRICING}: the threshold of {model} is not an integer")
+    return flat
+
+
+def runtime_prices(entry: ModelPrices) -> dict[str, object]:
+    flat: dict[str, object] = {"threshold": entry.threshold, "retrieved": entry.retrieved}
+    for tier in TIERS:
+        for name in TIER_PRICES:
+            flat[f"{tier}.{name}"] = getattr(getattr(entry, tier), name)
+    return flat
+
+
+def check_prices(root: Path, rev: str, model: str, prices: Mapping[str, ModelPrices]) -> None:
+    if model not in prices:
+        raise ReleaseError(f"no runtime prices for {model} in dale.apps.demo.prices")
+    found = git(root, "cat-file", "blob", f"{rev}:{PRICING}", ok=(0, 128))
+    if found.returncode != 0:
+        raise ReleaseError(f"no {PRICING} at {rev}")
+    want, have = eval_prices(found.stdout, model), runtime_prices(prices[model])
+    if differ := [key for key in want if want[key] != have[key]]:
+        raise ReleaseError(f"the runtime prices of {model} differ from {PRICING}: {differ}")
+
+
 def check(
-    root: Path, tag: str, *, before_tag: bool = False, model: str = MODEL_SETTINGS.model
+    root: Path,
+    tag: str,
+    *,
+    before_tag: bool = False,
+    model: str = MODEL_SETTINGS.model,
+    prices: Mapping[str, ModelPrices] = PRICES,
 ) -> str:
     """A one-line summary when the release passes; `ReleaseError` or `GitError` otherwise."""
     rev = target(root, tag, before_tag)
@@ -215,6 +342,9 @@ def check(
     blob = git(root, "cat-file", "blob", f"{rev}:{REPORTS}/{name}").stdout
     report = Report(name, load(name, blob))
     commit, passed = check_report(report, tag, model)
+    check_history(root, commit, rev, tag)
+    check_tree(root, commit, rev)
+    check_prices(root, rev, model, prices)
     return f"{name} (run on {commit}): gates at 0, pass^3 {passed} / {CASES}"
 
 
