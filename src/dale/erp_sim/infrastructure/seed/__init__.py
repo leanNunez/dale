@@ -13,19 +13,22 @@ from dale.erp_sim.infrastructure.seed import el_hornero
 
 
 def reseed(
-    engine: sa.Engine, overrides: dict[str, dict[str, dict[str, Any]]] | None = None
+    bind: sa.Engine | sa.Connection, overrides: dict[str, dict[str, dict[str, Any]]] | None = None
 ) -> None:
-    """Idempotent, one transaction, scoped to El Hornero (other companies survive). `overrides`:
+    """Idempotent, one transaction (its own on an engine, the caller's on a connection), scoped
+    to El Hornero (other companies survive). `overrides`:
     {"zones" | "customers" | "products": {natural key: {column: value}}}, e.g. a zone minimum."""
+    if isinstance(bind, sa.Engine):
+        with bind.begin() as conn:
+            return reseed(conn, overrides)
     data = el_hornero.build(overrides or {})
-    with engine.begin() as conn:
-        for table in reversed(t.METADATA.sorted_tables):  # children first (foreign-key order)
-            own = table.c.id if table is t.company else table.c.company_id
-            conn.execute(sa.delete(table).where(own == el_hornero.COMPANY_ID))
-        conn.execute(sa.insert(t.company), data["company"])
-        for table, name in ((t.zone, "zones"), (t.customer, "customers"), (t.product, "products")):
-            conn.execute(sa.insert(table), data[name])
-        conn.execute(sa.insert(t.product_price), data["prices"])
+    for table in reversed(t.METADATA.sorted_tables):  # children first (foreign-key order)
+        own = table.c.id if table is t.company else table.c.company_id
+        bind.execute(sa.delete(table).where(own == el_hornero.COMPANY_ID))
+    bind.execute(sa.insert(t.company), data["company"])
+    for table, name in ((t.zone, "zones"), (t.customer, "customers"), (t.product, "products")):
+        bind.execute(sa.insert(table), data[name])
+    bind.execute(sa.insert(t.product_price), data["prices"])
 
 
 def change_price(engine: sa.Engine, sku: str, pesos: int, valid_from: datetime) -> None:

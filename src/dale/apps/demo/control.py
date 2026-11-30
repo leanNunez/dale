@@ -11,13 +11,16 @@ check and the write one step, so two writers never act on the same old state; a 
 
 - `pause("operator")` always takes the pause and its reason, so no reset or deploy resume can
   lift it (S11.5). `pause("reset")` and `pause("deploy")` apply only to a running demo; the
-  outcome says whether the caller owns the pause.
+  outcome says whether the caller owns the pause. `pause("deploy")` also takes a `reset` pause
+  over and asks for the reset again in the same write (log D158), so the reset never lifts a
+  pause during a deploy and runs once the deploy resumes.
 - `resume()` lifts any pause (the operator's). `resume(r)` lifts only a pause whose reason is
   `r`; a pause with another reason stays.
 - A call that finds the state already as asked changes nothing and succeeds (S6.3).
 - The nightly reset (design §6) reads `reset_state` to decide whether it is due, and
   `finish_reset` records its result, clears a pending `reset` request and, on `ok`, lifts a
-  pause whose reason is still `reset`, all in one write. The `reset` command only sets
+  pause whose reason is still `reset`, all in one write; a failure under a deploy that took the
+  pause over keeps the request (log D158). The `reset` command only sets
   `reset_requested_at` (`request_reset`), which the host's scheduler polls (DD32).
 """
 
@@ -32,8 +35,8 @@ import sqlalchemy as sa
 from dale.apps.demo.tables import REASONS, PauseReason, control
 from dale.shared.clock import Clock
 
-OPERATOR, RESET = PauseReason.OPERATOR, PauseReason.RESET
-PAUSE_REASONS = (OPERATOR, RESET, PauseReason.DEPLOY)
+OPERATOR, RESET, DEPLOY = PauseReason.OPERATOR, PauseReason.RESET, PauseReason.DEPLOY
+PAUSE_REASONS = (OPERATOR, RESET, DEPLOY)
 LOCK_NOT_AVAILABLE = "55P03"  # SQLSTATE of a lock wait past `lock_timeout`
 logger = logging.getLogger(__name__)
 
@@ -116,8 +119,11 @@ class SqlControl:
             raise ValueError(f"not a pause reason: {reason}")
 
         def change(state: ControlState, now: datetime) -> dict[str, object] | None:
+            paused = {"paused": True, "reason": reason, "changed_at": now}
+            if reason == DEPLOY and state.paused and state.reason == RESET:
+                return paused | {"reset_requested_at": now}  # the deploy takes it over (D158)
             taken = state.paused and (reason != OPERATOR or state.reason == OPERATOR)
-            return None if taken else {"paused": True, "reason": reason, "changed_at": now}
+            return None if taken else paused
 
         return self._write(change)
 
@@ -133,10 +139,13 @@ class SqlControl:
 
     def finish_reset(self, result: str) -> Outcome:
         """Records `result` now and clears a request; an `ok` lifts a pause whose reason is still
-        `reset`, the reset's own, and no other (S11.5)."""
+        `reset`, the reset's own, and no other (S11.5). A failure after a deploy took the pause
+        over keeps the request, so the reset runs again after the deploy (log D158)."""
 
         def change(state: ControlState, now: datetime) -> dict[str, object]:
             done = {"last_reset_result": result, "last_reset_at": now, "reset_requested_at": None}
+            if result != "ok" and state.reason == DEPLOY:
+                del done["reset_requested_at"]
             if result == "ok" and state.paused and state.reason == RESET:
                 return done | {"paused": False, "changed_at": now}
             return done
