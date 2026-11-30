@@ -150,3 +150,5 @@ At the reset time the host MUST, in order: pause with reason `reset`; drain, wai
 - **S11.4 Reseed fails (negative)** Given the reseed raises an error, then the demo stays paused and `status` reports it.
 - **S11.5 Operator pause kept** Given the operator paused the demo before the reset, then after the reset it is still paused.
 - **S11.6 Demo data kept** Given ledger entries and transcripts within retention, then the reset leaves them unchanged.
+- **S11.8 Deploy pause defers (negative)** (added 2026-11-28, log D109) Given the demo is `paused(deploy)` when a reset is due, then the reset runs no step, logs it and counts a reset failure, and it runs at the first tick after that pause ends.
+- **S11.9 Crash-left reset pause** (added 2026-11-28, log D109) Given a host that starts with the control state `paused(reset)` left by a crash or a failed reset, then its first tick finishes the reseed (the registry is empty at startup, so the drain and the ending are immediate) and resumes, since the reset owns that pause; if that reseed fails, the demo stays paused and `status` reports it.

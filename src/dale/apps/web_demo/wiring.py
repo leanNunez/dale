@@ -120,10 +120,10 @@ def transcripts(engine: sa.Engine, demo: DemoSettings, clock: Clock) -> Transcri
 
 
 def scheduler(engine: sa.Engine, demo: DemoSettings, clock: Clock, sink: Transcripts) -> Scheduler:
-    """The demo's scheduler over the app engine, not started yet: the host starts it on the
-    registry it serves, whose step 6 reads its `alive`. The retention is the one startup holds
-    to the notice's."""
-    return nightly(engine, clock, demo.retention_days, sink)
+    """The demo's scheduler and nightly reset over the app engine, not started yet: the host
+    starts it on the registry it serves, whose step 6 reads its `alive`. The retention is the
+    one startup holds to the notice's."""
+    return nightly(engine, clock, demo, sink)
 
 
 def cost_of(usage: Sequence[Usage], settings: ModelSettings = MODEL_SETTINGS) -> int:
