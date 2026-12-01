@@ -118,6 +118,9 @@ def test_a_live_run_of_only_the_last_failures_is_refused_before_any_run(
     inner(pytester)
     assert run(pytester, "--report", "v9.9").ret == pytest.ExitCode.TESTS_FAILED
     calls.count = 0  # the replay above counted its own runs
+    for scratch in (tmp_path / "reports").iterdir():  # its scratch report is not a committed run
+        scratch.unlink()
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path / "reports", check=True)
     result = run(pytester, *LIVE, "--lf")
     assert result.ret == pytest.ExitCode.USAGE_ERROR and calls.count == 0
     assert "the report needs the whole suite (6)" in result.stderr.str()

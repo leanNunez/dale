@@ -297,6 +297,137 @@ def test_other_tags_models_and_files_are_ignored(repo: Path) -> None:
     assert NAME in check_release.check(repo, TAG)
 
 
+def history(repo: Path) -> Path:
+    """A release of two committed runs, the second one passing and the first failing."""
+    failing = edited(good(repo), "gates.false_confirmations", 1)
+    release(repo, (NAME, failing), (f"{TAG}-{MODEL}-2.json", good(repo)), tag=False)
+    return repo / "evals/reports"
+
+
+@pytest.mark.parametrize("name", [NAME, f"{TAG}-{MODEL}-2.json", f"{TAG}-{MODEL}.md"])
+def test_a_report_of_the_tag_modified_after_it_was_added_fails(repo: Path, name: str) -> None:
+    """S3.3: an overwritten run 1 (a failing one replaced by a passing one) is not a pass."""
+    reports = history(repo)
+    (reports / f"{TAG}-{MODEL}.md").write_text("twin\n")
+    commit(repo, {}, "twin")
+    (reports / name).write_text(json.dumps(good(repo)) + " ")
+    commit(repo, {}, "edit")
+    git(repo, "tag", TAG)
+    with pytest.raises(ReleaseError, match=rf"{name} was modified or deleted after .*S3\.3"):
+        check_release.check(repo, TAG)
+
+
+@pytest.mark.parametrize("how", ["delete", "rename"])
+def test_a_report_of_the_tag_deleted_or_renamed_after_it_was_added_fails(
+    repo: Path, how: str
+) -> None:
+    reports = history(repo)
+    if how == "delete":
+        (reports / NAME).unlink()
+    else:
+        (reports / NAME).rename(reports / f"{TAG}-{MODEL}-old.json")
+    commit(repo, {}, how)
+    git(repo, "tag", TAG)
+    with pytest.raises(ReleaseError, match=r"was modified or deleted after"):
+        check_release.check(repo, TAG)
+
+
+def test_runs_only_added_pass_and_other_releases_may_change(repo: Path) -> None:
+    reports = history(repo)
+    (reports / f"v0.2-{MODEL}.json").write_text("old release\n")
+    commit(repo, {}, "an earlier release report")
+    (reports / f"v0.2-{MODEL}.json").write_text("changed\n")
+    commit(repo, {}, "edit an earlier release's report")
+    release(repo, (f"{TAG}-{MODEL}-3.json", good(repo)))
+    assert f"{TAG}-{MODEL}-3.json" in check_release.check(repo, TAG)
+
+
+def conflicting_runs(repo: Path, failing: dict[str, Any], passing: dict[str, Any]) -> None:
+    """Two branches add the same run name, one failing and one passing, and `dev` merges both
+    keeping the passing file (`-X theirs` settles the add/add conflict that way)."""
+    for branch, report in (("x", failing), ("y", passing)):
+        git(repo, "checkout", "-q", "-b", branch, "dev")
+        (repo / "evals/reports").mkdir(exist_ok=True)
+        (repo / "evals/reports" / NAME).write_text(json.dumps(report))
+        commit(repo, {}, f"run on {branch}")
+    git(repo, "checkout", "-q", "dev")
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge x", "x")
+    git(repo, "merge", "-q", "--no-ff", "-X", "theirs", "-m", "merge y", "y")
+    git(repo, "tag", TAG)
+
+
+def test_a_failing_run_dropped_by_a_merge_that_keeps_the_passing_one_fails(repo: Path) -> None:
+    """A: history simplification hides the branch that added the failing run 1."""
+    conflicting_runs(repo, edited(good(repo), "gates.false_confirmations", 1), good(repo))
+    assert (
+        json.loads((repo / "evals/reports" / NAME).read_text())["gates"]["false_confirmations"] == 0
+    )
+    with pytest.raises(ReleaseError, match=rf"{NAME} was modified or deleted after"):
+        check_release.check(repo, TAG)
+
+
+def test_a_merge_commit_that_edits_run_1_itself_fails(repo: Path) -> None:
+    """B: the edit lives only in the merge commit, which a plain `git log` shows no diff for."""
+    failing = edited(good(repo), "gates.false_confirmations", 1)
+    git(repo, "checkout", "-q", "-b", "x", "dev")
+    release(repo, (NAME, failing), tag=False)
+    git(repo, "checkout", "-q", "dev")
+    commit(repo, {"hotfix.txt": "unrelated\n"}, "dev moves on")
+    git(repo, "merge", "-q", "--no-ff", "--no-commit", "x")
+    (repo / "evals/reports" / NAME).write_text(json.dumps(good(repo)))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "merge x, edited")
+    git(repo, "tag", TAG)
+    with pytest.raises(ReleaseError, match=rf"{NAME} was modified or deleted after"):
+        check_release.check(repo, TAG)
+
+
+def test_the_release_merge_into_main_with_an_unrelated_hotfix_passes(repo: Path) -> None:
+    """17.12: `dev` merged `--no-ff` into a `main` that moved on; the reports arrive as an add."""
+    git(repo, "checkout", "-q", "-b", "main")
+    commit(repo, {"hotfix.txt": "fix\n"}, "hotfix on main")
+    git(repo, "checkout", "-q", "dev")
+    history(repo)
+    commit(repo, {"docs/notes.md": "notes\n"}, "docs on dev")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-ff", "-m", "release", "dev")
+    git(repo, "tag", TAG)
+    assert f"{TAG}-{MODEL}-2.json" in check_release.check(repo, TAG)
+
+
+def test_the_adding_commits_of_a_report_include_a_branch_a_merge_dropped(repo: Path) -> None:
+    """The ADR-before-report order check reads these: x's commit must be among them."""
+    conflicting_runs(repo, edited(good(repo), "gates.false_confirmations", 1), good(repo))
+    x = git(repo, "rev-parse", "x")
+    assert x in check_release.adding_commits(repo, "HEAD", "evals/reports", TAG)
+
+
+def test_a_regenerated_comparison_or_other_file_of_the_tag_is_not_a_run(repo: Path) -> None:
+    """`compare.py` overwrites `<tag>-comparison.json`; only run files are frozen (NIT2)."""
+    reports = history(repo)
+    for name in (f"{TAG}-comparison.json", f"{TAG}-comparison.md", f"{TAG}-notes.txt"):
+        (reports / name).write_text("one\n")
+    commit(repo, {}, "comparison")
+    for name in (f"{TAG}-comparison.json", f"{TAG}-comparison.md", f"{TAG}-notes.txt"):
+        (reports / name).write_text("two\n")
+    commit(repo, {}, "regenerated")
+    (reports / f"{TAG}-comparison.md").unlink()
+    commit(repo, {}, "removed")
+    git(repo, "tag", TAG)
+    assert f"{TAG}-{MODEL}-2.json" in check_release.check(repo, TAG)
+
+
+def test_a_modified_run_of_another_model_fails_too(repo: Path) -> None:
+    reports = history(repo)
+    (reports / f"{TAG}-claude-sonnet-5-5.json").write_text("one\n")
+    commit(repo, {}, "sonnet run")
+    (reports / f"{TAG}-claude-sonnet-5-5.json").write_text("two\n")
+    commit(repo, {}, "edited")
+    git(repo, "tag", TAG)
+    with pytest.raises(ReleaseError, match=rf"{TAG}-claude-sonnet-5-5\.json was modified"):
+        check_release.check(repo, TAG)
+
+
 def test_an_uncommitted_report_is_not_read(repo: Path) -> None:
     release(repo, (NAME, good(repo)))
     failing = edited(good(repo), "gates.false_confirmations", 1)

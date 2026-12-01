@@ -17,10 +17,13 @@ alone, which writes no recording). Without it nothing is written, so a normal re
 rewrites a committed report. A model with no pricing table is a usage error at session start,
 before any run (S14.4). Only the process that owns the session (not an xdist worker) touches
 the reports:
-- at session start it reads the commit and its dirty flag, then deletes the files of that version
-  and model (git keeps the old ones), so a report that is not written can never leave a stale
-  one in place and a recording the session writes cannot make the commit dirty (B91); a record
-  run leaves `evals/recordings` out of that dirty check, so both models record on one commit;
+- at session start it reads the commit and its dirty flag, so a recording the session writes
+  cannot make the commit dirty (B91); a record run leaves `evals/recordings` out of that dirty
+  check, so both models record on one commit. A replay session also deletes the files of that
+  version and model, so a report that is not written never leaves a stale one, but it refuses
+  when git tracks that report. A live or record session deletes nothing: its report is numbered
+  after the runs already there (`-2`, ...), and it refuses while a report of its version and
+  model is untracked, modified or deleted, or git cannot tell (G3 S3.3);
 - each session has its own id and its own sink directory under pytest's cache directory; the
   controller hands the id to its workers (`workerinput`), and a record from any other session,
   mode or prompt is refused;
@@ -54,7 +57,13 @@ from evals.harness.model import Mode, mode_from_flags, recordings_dir, snapshot_
 from evals.harness.models import COMPARED, DEFAULT_MODEL, settings_for
 from evals.harness.pricing import PricingError, load_pricing
 from evals.harness.report import VERSION, ReportError, build_report
-from evals.harness.report_files import commit_label, report_paths, write_report
+from evals.harness.report_files import (
+    commit_label,
+    is_tracked,
+    report_paths,
+    uncommitted_reports,
+    write_report,
+)
 from evals.harness.sink import RunSink, SinkSession
 from tests.conftest import engines, migrated_db  # noqa: F401  (the session database fixtures)
 
@@ -162,8 +171,36 @@ def pytest_sessionstart(session: pytest.Session) -> None:
                     f"be written after paying for the runs ({type(error).__name__})"
                 ) from error
             # replay: no commit in the stash, so no report at the end
-        for path in report_paths(version, config.getoption("--model")):
+        _clear_the_way(config, version)
+
+
+def _clear_the_way(config: pytest.Config, version: str) -> None:
+    """G3 S3.3, before any run: replay deletes its scratch report, never a committed one; a paid
+    session deletes nothing and refuses while a report of its version and model is uncommitted,
+    so a stray file cannot shift the run number and every paid run is committed as written."""
+    model = config.getoption("--model")
+    if _mode(config) is Mode.REPLAY:
+        paths = report_paths(version, model)
+        if kept := [path.name for path in paths if is_tracked(path)]:
+            raise pytest.UsageError(
+                f"--report {version}: a replay would delete the committed report "
+                f"{', '.join(kept)}; a release report is never rewritten, use another version"
+            )
+        for path in paths:
             path.unlink(missing_ok=True)
+        return
+    try:
+        loose = uncommitted_reports(report_paths(version, model)[0].parent, version, model)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise pytest.UsageError(
+            f"--report with --live: git cannot tell whether the earlier runs of {version} are "
+            f"committed ({type(error).__name__}), so the next one could not be numbered safely"
+        ) from error
+    if loose:
+        raise pytest.UsageError(
+            f"--report with --live: {', '.join(loose)} is not committed as written; commit it "
+            "or remove it before the next paid run (G3 S3.3)"
+        )
 
 
 def _run_key(item: pytest.Item) -> tuple[str, int]:
