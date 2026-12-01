@@ -198,7 +198,7 @@ class LendingRegistry:
 
 
 def lent_host(registry: LendingRegistry, demo: bool) -> TestClient:
-    modes = (NOTICE, KEY) if demo else ()
+    modes = (NOTICE, KEY, None, "privacidad@example.com") if demo else ()
     app = create_app(AllowList.loopback(8000), lambda: True, None, registry, *modes)
     return TestClient(app, SITE, client=(PEER, 1), raise_server_exceptions=False)
 

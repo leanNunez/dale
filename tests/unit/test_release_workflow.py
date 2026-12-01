@@ -2,6 +2,7 @@
 15c.1). The YAML is parsed and its shell steps run against temporary repositories, so a check
 counts only if it would fail the run."""
 
+import hashlib
 import itertools
 import json
 import re
@@ -523,3 +524,81 @@ def test_a_tag_without_a_release_may_be_pushed(tmp_path: Path) -> None:
 def test_a_tag_with_a_release_or_an_unknown_answer_is_not_pushed(tmp_path: Path, body: str) -> None:
     result, _ = existing_release_step(tmp_path, body)
     assert result.returncode != 0
+
+
+# The secret scan of the release (slice 18): ci.yml's gitleaks-action scans nothing on a tag push,
+# so the report job runs the pinned gitleaks CLI over every commit, failing closed.
+SCAN = "Scan the whole history for secrets"
+MODES = ("git", "dir")
+FLAGS = "--redact --no-banner --exit-code 1 ."
+
+
+def scan_code() -> str:
+    [step] = [s for s in steps("report") if s.get("name") == SCAN]
+    return str(step["run"])
+
+
+def test_the_report_job_scans_every_commit_for_secrets_before_the_release_check() -> None:
+    names = [str(s.get("name", s.get("uses", s.get("run")))) for s in steps("report")]
+    checkout = next(i for i, n in enumerate(names) if n.startswith("actions/checkout@"))
+    check = next(i for i, n in enumerate(names) if "check_release.py" in n)
+    assert checkout < names.index(SCAN) < check
+    code = scan_code()
+    keys = ("curl ", "sha256sum --check", "tar -xzf", '"$RUNNER_TEMP/gitleaks" git ')
+    order = [code.index(key) for key in keys]
+    assert order == sorted(order)
+    scans = [f'"$RUNNER_TEMP/gitleaks" {mode} {FLAGS}' for mode in MODES]
+    assert code.splitlines()[-2:] == scans  # every commit, then the tree; findings redacted
+    assert "--log-opts" not in code and "|| " not in code and "set +e" not in code
+
+
+def test_the_scanner_is_pinned_by_version_and_sha256_and_fetched_over_https_only() -> None:
+    code = scan_code()
+    assert re.search(r"^version=8\.30\.1$", code, re.MULTILINE)
+    assert re.search(r"^sum=[0-9a-f]{64}$", code, re.MULTILINE)
+    assert "--proto '=https'" in code and "--fail" in code
+    assert "https://github.com/gitleaks/gitleaks/releases/download/v$version/" in code
+
+
+def scan_run(
+    tmp_path: Path, failing: str = "", pinned: bool = False, curl_exit: int = 0
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """The scan step with a stub `curl` that serves an archive holding a stub `gitleaks`, which
+    fails in the `failing` mode; the pinned sum is swapped for the archive's own unless `pinned`."""
+    log = tmp_path / "gitleaks.log"
+    fake = tmp_path / "fake"
+    stub(fake, "gitleaks", f'echo "$PWD $*" >> {log}\n[ "$1" != "{failing}" ]')
+    archive = tmp_path / "gitleaks.tar.gz"
+    subprocess.run(["tar", "-czf", str(archive), "-C", str(fake), "gitleaks"], check=True)
+    curl = f'while [ "$1" != --output ]; do shift; done\ncp {archive} "$2"\nexit {curl_exit}'
+    stub(tmp_path / "bin", "curl", curl)
+    code = scan_code()
+    if not pinned:
+        sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+        code = re.sub(r"^sum=[0-9a-f]{64}$", f"sum={sha}", code, flags=re.MULTILINE)
+    runner = tmp_path / "runner"
+    runner.mkdir()
+    env = {"RUNNER_TEMP": str(runner), "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin"}
+    return bash(code, ROOT, **env), log
+
+
+def test_a_clean_history_passes_the_scan_of_the_checked_out_repository(tmp_path: Path) -> None:
+    result, log = scan_run(tmp_path)
+    assert result.returncode == 0, result.stderr
+    calls = [f"{ROOT} {mode} {FLAGS}" for mode in MODES]
+    assert log.read_text().splitlines() == calls
+
+
+@pytest.mark.parametrize("failing", MODES)
+def test_a_finding_or_an_error_in_either_scan_fails_the_step(tmp_path: Path, failing: str) -> None:
+    result, log = scan_run(tmp_path, failing=failing)
+    assert result.returncode != 0
+    assert len(log.read_text().splitlines()) == MODES.index(failing) + 1
+
+
+@pytest.mark.parametrize(("pinned", "curl_exit"), [(True, 0), (False, 22)])
+def test_an_archive_that_is_not_the_pinned_one_or_not_fetched_never_runs(
+    tmp_path: Path, pinned: bool, curl_exit: int
+) -> None:
+    result, log = scan_run(tmp_path, pinned=pinned, curl_exit=curl_exit)
+    assert result.returncode != 0 and not log.exists()

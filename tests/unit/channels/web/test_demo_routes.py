@@ -61,7 +61,8 @@ OTHER = {**SENT, "cookie": f"{COOKIE}={'B' * 42}A"}  # another session's canonic
 
 
 def served(registry: DemoRegistry, sink: Mock | None = None) -> TestClient:
-    app = create_app(AllowList.loopback(8000), lambda: True, None, registry, NOTICE, KEY, sink)
+    demo = (NOTICE, KEY, sink, "privacidad@example.com")
+    app = create_app(AllowList.loopback(8000), lambda: True, None, registry, *demo)
     return TestClient(app, SITE, client=(PEER, 1), raise_server_exceptions=False)
 
 

@@ -137,7 +137,8 @@ def host(
         alive=lambda: True,  # the scheduler thread
     )
     allow, ready = AllowList.loopback(8000), web.database_ready(db)
-    app = create_app(allow, ready, None, found, NOTICE, SECRET.encode(), transcripts)
+    contact = REQUIRED[demo_settings.CONTACT]
+    app = create_app(allow, ready, None, found, NOTICE, SECRET.encode(), transcripts, contact)
     return Host(TestClient(app, SITE, client=(PEER, 1)), found, list(clients), built, tick)
 
 

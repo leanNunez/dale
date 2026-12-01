@@ -68,7 +68,8 @@ class Host:
         self, page: Path | None, *, local: bool = False, origins: tuple[str, ...] = ()
     ) -> None:
         self.backends: list[FakeBackend] = []
-        allow, modes = AllowList.loopback(PORT, origins=origins), () if local else (NOTICE, KEY)
+        allow = AllowList.loopback(PORT, origins=origins)
+        modes = () if local else (NOTICE, KEY, None, "privacidad@example.com")
         app = create_app(allow, lambda: True, page, InMemoryRegistry(self._backend), *modes)
         self.client = TestClient(app, SITE, client=(PEER, 1), raise_server_exceptions=False)
 
@@ -268,6 +269,11 @@ def test_demo_mode_and_the_session_key_come_together(page: Path) -> None:
             create_app(AllowList.loopback(PORT), lambda: True, page, registry, *modes)
     with pytest.raises(ValueError, match="no transcripts"):  # O9: demo mode only
         create_app(AllowList.loopback(PORT), lambda: True, page, registry, None, None, Mock())
+    for contact in ("", " \n"):  # 13c.4: the settings refuse an empty one, and so does the app
+        with pytest.raises(ValueError, match="contact"):
+            create_app(
+                AllowList.loopback(PORT), lambda: True, page, registry, NOTICE, KEY, None, contact
+            )
     with pytest.raises(ValueError, match="32 bytes"):
         SessionLayer(Seen(), b"k" * 31)
 

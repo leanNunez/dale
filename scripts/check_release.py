@@ -5,7 +5,10 @@ default model meets the pre-registered criterion.
 
 It checks the checked-out commit, which must be the one tag `v0.3` names (with `--before-tag`, a
 local run before tagging: the tag must not exist yet). The model and the runtime prices are
-imported from the working tree, so `src/dale` must be clean there.
+imported from the working tree, so every guarded path (this script included) must be clean there,
+untracked files included, with no assume-unchanged or skip-worktree index flag (either hides an
+edit from `git status`), and the imported `dale` must be this checkout's `src/dale`, not another
+clone's editable install.
 
 The report is read from that commit's tree, never from the working tree: among
 `evals/reports/<tag>-<model>.json`, `-2.json`, `-3.json`, ... the run with the highest suffix
@@ -20,16 +23,19 @@ equal to 40 and `metrics.pass_3.cases_all_passed` from 35 to 40.
 Then the history and the tree (G3 S3.1, S3.2; G4 S4.6; G5): the report's commit is an ancestor
 of the checked commit; every commit that adds ADR 0013 is a strict ancestor of every commit that
 adds a report of the tag; no path of `GUARDED` differs between the report's commit and the checked
-commit; `evals/cases` holds exactly 40 `*.yaml` files; and the runtime prices of the model equal
-its table in the committed `evals/pricing.toml`.
+commit; no guarded path is a symlink or a submodule; `evals/cases` holds exactly 40 `*.yaml`
+regular files (mode 100644: `ls-tree` lists a symlink as a blob too); and the runtime prices of the
+model equal its table in the committed `evals/pricing.toml`.
 
 Reports are frozen (G3 S3.3): no run report of the tag may have been modified, renamed or
 deleted after it was added, in any commit of the history, merges included; a rerun is a new `-2`.
 A run that was never committed cannot be seen, so every paid run is committed as written.
 
-Git runs with a fixed argv and no shell, in the repository root taken from this file; the tag is
-checked against `TAG` before any git call, a commit read from a report against `COMMIT`, and `--`
-comes before every path.
+Git runs with a fixed argv and no shell, in the repository root taken from this file, with every
+inherited `GIT_*` variable removed (a hook or `git rebase -x` exports `GIT_DIR` and others), no
+system or global configuration (a global `core.excludesFile` could hide an untracked file) and no
+fsmonitor (its hook could hide an edit); the tag is checked against `TAG` before any git call, a
+commit read from a report against `COMMIT`, and `--` comes before every path.
 
 Exit codes: 0 the release passes; 1 a check failed (the release must not ship); 2 the check could
 not run (a tag that is not a version name, a git error or no git).
@@ -39,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -49,10 +56,12 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, NoReturn
 
+import dale
 from dale.apps.demo.prices import PRICES, ModelPrices
 from dale.brain.application.model_port import MODEL_SETTINGS
 
 ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = Path(dale.__file__)  # where the model and the prices were imported from
 TAG = re.compile(r"v[0-9]+(?:\.[0-9]+){1,2}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 REPORTS = "evals/reports"
@@ -91,14 +100,17 @@ class GitError(Exception):
 
 
 def git(root: Path, *args: str, ok: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    env |= {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     try:
         result = subprocess.run(
-            ["git", "--literal-pathspecs", *args],
+            ["git", "--literal-pathspecs", "-c", "core.fsmonitor=false", *args],
             cwd=root,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="surrogateescape",
+            env=env,
             check=False,
         )
     except OSError as error:  # no git on PATH, or no such root: nothing was checked
@@ -119,10 +131,21 @@ def target(root: Path, tag: str, before_tag: bool) -> str:
         raise ReleaseError(f"no tag {tag} (use --before-tag to check HEAD before tagging)")
     if tagged and tagged != head:
         raise ReleaseError(f"tag {tag} is {tagged}, not the checked-out commit {head}")
-    status = ["status", "--porcelain", "--untracked-files=all", "--", "src/dale"]
-    if git(root, *status).stdout.strip():
-        raise ReleaseError("the working tree differs from HEAD under src/dale")
+    status = ["status", "--porcelain", "--untracked-files=all", "--", *GUARDED]
+    if changed := [line[3:] for line in git(root, *status).stdout.splitlines()]:
+        raise ReleaseError(f"the working tree differs from HEAD in {', '.join(changed)}")
+    # `git status` skips a file marked assume-unchanged (a lowercase tag) or skip-worktree (`S`)
+    flagged = git(root, "ls-files", "-v", "--", *GUARDED).stdout.splitlines()
+    if hidden := [line[2:] for line in flagged if line[0].islower() or line[0] == "S"]:
+        raise ReleaseError(f"an index flag hides edits to: {', '.join(hidden)}")
     return head
+
+
+def check_package(root: Path, package: Path) -> None:
+    """The model and the prices come from the imported `dale`, which must be `root`'s."""
+    source = (root / "src/dale").resolve()
+    if not package.resolve().is_relative_to(source):
+        raise ReleaseError(f"dale is imported from {package.parent}, not from {source}")
 
 
 def latest_run(root: Path, rev: str, tag: str, model: str) -> str:
@@ -297,15 +320,23 @@ def check_history(root: Path, commit: str, rev: str, tag: str) -> None:
                 )
 
 
+def modes(root: Path, *ls_tree: str) -> list[tuple[str, str]]:
+    """`(mode, path)` of each `git ls-tree` entry: a symlink is mode 120000 (and a `blob` too), a
+    submodule 160000."""
+    listing = git(root, "ls-tree", "-z", *ls_tree).stdout.split("\0")
+    return [(entry.split(" ", 1)[0], entry.split("\t", 1)[1]) for entry in filter(None, listing)]
+
+
 def check_tree(root: Path, commit: str, rev: str) -> None:
     diff = ["diff", "-z", "--name-only", "--no-renames", commit, rev, "--", *GUARDED]
     if changed := [path for path in git(root, *diff).stdout.split("\0") if path]:
         raise ReleaseError(f"changed after the report commit: {', '.join(changed)}")
-    entries = git(root, "ls-tree", "-z", rev, "--", "evals/cases/").stdout.split("\0")
+    guarded = modes(root, "-r", rev, "--", *GUARDED)
+    if links := [path for mode, path in guarded if mode not in ("100644", "100755")]:
+        raise ReleaseError(f"not a regular file at {rev}: {', '.join(links)}")
     files = 0
-    for entry in filter(None, entries):
-        kind, path = entry.split(" ")[1], entry.split("\t", 1)[1]
-        if kind != "blob" or not path.endswith(".yaml"):
+    for mode, path in modes(root, rev, "--", "evals/cases/"):
+        if mode != "100644" or not path.endswith(".yaml"):
             raise ReleaseError(f"{path.removeprefix('evals/cases/')} is not a case file")
         files += 1
     if files != CASES:
@@ -385,6 +416,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {args.tag!r} is not a release tag (v1.2 or v1.2.3)", file=sys.stderr)
         return 2
     try:
+        check_package(ROOT, PACKAGE)
         summary = check(ROOT, args.tag, before_tag=args.before_tag)
     except ReleaseError as failure:
         print(f"release check failed: {failure}", file=sys.stderr)
