@@ -81,3 +81,12 @@ other release checks (report freshness, price table, image, deploy) are in
   new criterion needs a new record and a new report.
 - A release that fails the criterion is not published. The owner may fix the cause and run
   again, under this same criterion.
+
+## Notes
+
+- 2026-11-30 (`v03-demo` log D188): the check described under "What the release check does with
+  it" does not apply the S3.5 rule. Log D109 deferred it, so a measured path that changed after
+  this commit is a process rule that the owner follows, not something `scripts/check_release.py`
+  fails on. The check reads the run with the highest suffix, requires runs 1 to n with none
+  missing, and fails when a run of the tag was modified, renamed or deleted after it was added
+  (D185, D187). The criterion above is unchanged.

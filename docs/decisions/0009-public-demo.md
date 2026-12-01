@@ -65,3 +65,11 @@ D8, D9, D11, D15, D17 and D19. Cookie sessions and CSRF are in
   limit equalled the live cap, so one address could hold every live slot. The same slice adds two
   settings, 20 presses per conversation and 500 transcript events per conversation, and `status`
   exits 4 when the demo is paused or the host is not reporting.
+- 2026-11-30 (`v03-demo` log D188, reconciling this record with log D78, D93, D98, D99 and D109):
+  the "read before each conversation, turn, press and model attempt" of the kill switch row holds
+  with one exception: the policy answer may be up to 1 s old for a request, a press and the start
+  of a turn, and only the per-attempt spend gate reads the switch uncached (D93, D98). A turn's
+  checks run in the conversation lock first, then the 20-turn limit, the 4-turn semaphore and the
+  address counter (D78). The IP subject is keyed with the session secret (D99). Under an operator
+  or `initial` pause the nightly reset still runs and does not resume (D109). The failure export
+  (D109) is deferred, so the transcripts row has no export.

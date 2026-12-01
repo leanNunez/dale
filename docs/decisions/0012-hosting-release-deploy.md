@@ -59,3 +59,15 @@ DD46 of the `v03-demo` design and log D1, D2, D3, D5 and D7. The release criteri
 - Rolling back is a redeploy of the previous digest. It works because migrations only add.
 - The release workflow, the deploy scripts and the smoke check are tested with stubs for `docker`,
   `ssh`, `gh`, `curl` and `nc`; the real run happens only on the gated tag and deploy.
+
+## Notes
+
+- 2026-11-30 (`v03-demo` log D188, reconciling this record with log D109, D173, D176 and D177):
+  the app's stop grace is 270 s, not 150 s (it must outlast the 240 s drain), and the owner's
+  smoke check does not roll back by itself: a failed smoke exits 1, leaves the demo `paused
+  (deploy)` and the rollback is a manual runbook step (D109). A rollback is still a redeploy of
+  the previous digest only while the release added no migration; after one, the old image is
+  started by hand without migrating (D176). Caddy has no admin API, so a Caddyfile change needs a
+  restart (D173). Where this record says the check reads "the newest committed report", the check
+  reads the run with the highest suffix, and the measurement-path rule is a process rule (D109,
+  D185).
