@@ -302,6 +302,94 @@ def test_only_a_record_run_reads_the_commit_without_the_recordings(
     assert asked == [recording] and session.config.stash[hooks.COMMIT] == "a" * 40
 
 
+def committed_reports(tmp_path: Path, *names: str) -> Path:
+    """`tmp_path/reports` as a git repository holding `names`, committed and clean."""
+    directory = tmp_path / "reports"
+    directory.mkdir(exist_ok=True)
+    for name in names:
+        (directory / name).write_text("committed")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "x"]):
+        subprocess.run([*git, *args], cwd=directory, check=True, capture_output=True)
+    return directory
+
+
+def files(tmp_path: Path) -> list[str]:
+    return [name for name in reports(tmp_path) if name != ".git"]
+
+
+def start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, live: bool, record: bool) -> None:
+    monkeypatch.setattr(hooks, "commit_label", lambda root, *, recording=False: "a" * 40)
+    hooks.pytest_sessionstart(fake(tmp_path, "v9.9", live=live, record=record))
+
+
+def test_a_replay_session_deletes_an_untracked_scratch_report_at_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "reports").mkdir()
+    for suffix in ("json", "md"):
+        (tmp_path / "reports" / f"{STEM}.{suffix}").write_text("scratch")
+    start(tmp_path, monkeypatch, live=False, record=False)
+    assert reports(tmp_path) == []
+
+
+@pytest.mark.parametrize("name", [f"{STEM}.json", f"{STEM}.md"])
+def test_a_replay_session_never_deletes_a_committed_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """S3.3: it refuses before any run, and the pair stays as committed."""
+    committed_reports(tmp_path, name)
+    with pytest.raises(pytest.UsageError, match=f"committed report.*{name}"):
+        start(tmp_path, monkeypatch, live=False, record=False)
+    assert files(tmp_path) == [name]
+    assert (tmp_path / "reports" / name).read_text() == "committed"
+
+
+@pytest.mark.parametrize(("live", "record"), [(True, False), (True, True)])
+def test_a_paid_session_with_clean_committed_runs_deletes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live: bool, record: bool
+) -> None:
+    names = [f"{STEM}.json", f"{STEM}.md", f"{STEM}-2.json", "v9.9-claude-sonnet-5-5.json"]
+    committed_reports(tmp_path, *names)
+    start(tmp_path, monkeypatch, live=live, record=record)
+    assert files(tmp_path) == sorted(names)
+
+
+@pytest.mark.parametrize("change", ["untracked", "modified", "deleted"])
+def test_a_paid_session_refuses_when_a_report_of_its_name_is_not_committed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """An uncommitted run would be skipped by `-2`, then renamed by hand into a gap."""
+    directory = committed_reports(tmp_path, f"{STEM}.json", f"{STEM}.md")
+    if change == "untracked":
+        (directory / f"{STEM}-2.json").write_text("stray")
+    elif change == "modified":
+        (directory / f"{STEM}.json").write_text("edited")
+    else:
+        (directory / f"{STEM}.md").unlink()
+    before = files(tmp_path)
+    with pytest.raises(pytest.UsageError, match=r"commit .* or remove"):
+        start(tmp_path, monkeypatch, live=True, record=True)
+    assert files(tmp_path) == before
+
+
+def test_a_paid_session_ignores_uncommitted_reports_of_another_model_or_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = committed_reports(tmp_path, f"{STEM}.json")
+    for name in ("v9.9-claude-sonnet-5-5.json", "v9.8-claude-haiku-5-5.json", "v9.9-comparison.md"):
+        (directory / name).write_text("stray")
+    start(tmp_path, monkeypatch, live=True, record=False)
+
+
+def test_a_paid_session_whose_report_directory_git_cannot_read_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "reports").mkdir()  # not a repository: the state of the runs is unknown
+    with pytest.raises(pytest.UsageError, match="cannot tell"):
+        start(tmp_path, monkeypatch, live=True, record=False)
+
+
 def test_the_report_is_built_for_the_model_the_session_ran(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

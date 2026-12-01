@@ -6,6 +6,10 @@ the count is not zero, and shows the release gate, every metric, each case's run
 pricing source with its source note. A false-confirmation count of zero is printed too, and so
 are the comparison rule's hard-gate counts and the model snapshot ids.
 
+A live or record run is a release run (G3 S3.3): `write_report` numbers it after the highest run
+already in the directory, `<version>-<model>.json` first, then `-2`, `-3`, and so on, and never
+replaces a file there. A replay report is scratch, so it keeps the unsuffixed name.
+
 `write_report` writes both files to temporary files in the report's own directory and renames
 them only when both were written, so a failed write leaves neither temporary nor a half pair.
 
@@ -16,6 +20,7 @@ second model records on the same clean commit after the first one rewrote its re
 """
 
 import json
+import re
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
@@ -48,6 +53,34 @@ def commit_label(root: Path, *, recording: bool = False) -> str:
         check=True,
     ).stdout
     return f"{sha}-dirty" if changes.strip() else sha
+
+
+def _git(directory: Path, *args: str, check: bool) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["git", *args],
+        cwd=directory,
+        capture_output=True,
+        text=True,
+        check=check,
+    )
+
+
+def uncommitted_reports(directory: Path, version: str, model: str) -> list[str]:
+    """The files of this version and model (runs and twins) that git reports as untracked,
+    modified or deleted in `directory`. Raises when git cannot tell, never reads that as none."""
+    if not directory.is_dir():
+        return []
+    args = ["status", "--porcelain", "-z", "--untracked-files=all", "--"]
+    status = _git(directory, *args, f"{version}-{model}*", check=True).stdout
+    return [entry[3:] for entry in status.split("\0") if entry]
+
+
+def is_tracked(path: Path) -> bool:
+    """Whether git tracks `path`; a file outside any repository is not tracked."""
+    if not path.parent.is_dir():
+        return False
+    found = _git(path.parent, "ls-files", "-z", "--", path.name, check=False)
+    return found.returncode == 0 and bool(found.stdout)
 
 
 def render_markdown(report: Mapping[str, Any]) -> str:
@@ -122,9 +155,31 @@ def report_paths(version: str, model: str, directory: Path | None = None) -> tup
     return base / f"{stem}.json", base / f"{stem}.md"
 
 
+def next_run_paths(version: str, model: str, directory: Path | None = None) -> tuple[Path, Path]:
+    """The pair of the next run: the unsuffixed name when the version and model have none yet,
+    otherwise the suffix after the highest one taken. A name counts as taken by either file of
+    its pair, and a gap is never filled, so the newest run always has the highest suffix."""
+    base = directory or REPORTS_DIR
+    taken = re.compile(rf"{re.escape(f'{version}-{model}')}(?:-([0-9]+))?\.(?:json|md)")
+    runs = [
+        int(match.group(1) or 1)
+        for path in (base.iterdir() if base.is_dir() else ())
+        if (match := taken.fullmatch(path.name))
+    ]
+    if not runs:
+        return report_paths(version, model, directory)
+    return report_paths(version, f"{model}-{max(runs) + 1}", directory)
+
+
 def write_report(report: Mapping[str, Any], directory: Path | None = None) -> tuple[Path, Path]:
-    """Both files, or neither (`write_pair`)."""
-    finals = report_paths(report["version"], report["model"], directory)
+    """Both files, or neither (`write_pair`). A live or record report is numbered after the runs
+    already there; a replay report takes the plain name."""
+    version, model = report["version"], report["model"]
+    finals = (
+        report_paths(version, model, directory)
+        if report["mode"] == "replay"
+        else next_run_paths(version, model, directory)
+    )
     texts = (json.dumps(report, indent=2, ensure_ascii=False) + "\n", render_markdown(report))
     return write_pair(finals, texts)
 

@@ -113,6 +113,67 @@ def test_write_report_writes_the_json_and_the_markdown_named_by_the_version_and_
     )
 
 
+def numbered(mode: str) -> dict[str, Any]:
+    return {**report(), "mode": mode}
+
+
+@pytest.mark.parametrize("mode", ["live", "record"])
+def test_a_paid_run_adds_the_next_suffix_and_never_touches_a_committed_report(
+    tmp_path: Path, mode: str
+) -> None:
+    """G3 S3.3: a rerun is a new run (`-2`, `-3`), the first one stays byte for byte."""
+    stem = "v0.1-claude-haiku-5-5"
+    names = []
+    for _ in range(3):
+        names.append([p.name for p in write_report(numbered(mode), tmp_path)])
+    assert names == [
+        [f"{stem}.json", f"{stem}.md"],
+        [f"{stem}-2.json", f"{stem}-2.md"],
+        [f"{stem}-3.json", f"{stem}-3.md"],
+    ]
+    assert (tmp_path / f"{stem}.json").read_text() == json.dumps(
+        numbered(mode), indent=2, ensure_ascii=False
+    ) + "\n"
+
+
+def test_a_committed_report_is_never_overwritten_whatever_it_holds(tmp_path: Path) -> None:
+    stem = "v0.1-claude-haiku-5-5"
+    for name in (f"{stem}.json", f"{stem}.md"):
+        (tmp_path / name).write_text("committed")
+    written = write_report(numbered("record"), tmp_path)
+    assert [p.name for p in written] == [f"{stem}-2.json", f"{stem}-2.md"]
+    assert (tmp_path / f"{stem}.json").read_text() == "committed"
+    assert (tmp_path / f"{stem}.md").read_text() == "committed"
+
+
+@pytest.mark.parametrize(
+    ("taken", "next_name"),
+    [
+        (["v0.1-claude-haiku-5-5.json", "v0.1-claude-haiku-5-5-4.json"], "-5"),  # a gap stays
+        (["v0.1-claude-haiku-5-5-2.md"], "-3"),  # a lone twin is a taken name
+        (["v0.1-claude-sonnet-5-5.json", "v0.10-claude-haiku-5-5.json"], ""),
+        (["v0.1-claude-haiku-5-5-extra.json", "v0.1-claude-haiku-5-5-2x.json"], ""),
+    ],
+)
+def test_the_new_run_takes_the_suffix_after_the_highest_taken_name_of_its_own(
+    tmp_path: Path, taken: list[str], next_name: str
+) -> None:
+    for name in taken:
+        (tmp_path / name).write_text("old")
+    written = write_report(numbered("live"), tmp_path)[0].name
+    assert written == f"v0.1-claude-haiku-5-5{next_name}.json"
+
+
+def test_a_replay_report_stays_the_scratch_file_of_its_name(tmp_path: Path) -> None:
+    """Replay is never a release run: it keeps rewriting the unsuffixed name, no `-2`."""
+    for _ in range(2):
+        write_report(numbered("replay"), tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "v0.1-claude-haiku-5-5.json",
+        "v0.1-claude-haiku-5-5.md",
+    ]
+
+
 def test_two_compared_models_yield_two_reports_each_named_for_its_model(tmp_path: Path) -> None:
     """S14.3: the second never overwrites the first."""
     pricing = load_pricing(MODEL_SETTINGS.model)
