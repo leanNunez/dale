@@ -147,6 +147,8 @@ def create_app(
     `transcripts` is demo mode's sink and `contact` the privacy page's; local mode takes none."""
     if (demo is None) != (session_key is None):
         raise ValueError("demo mode needs a session key, and local mode takes none")
+    if demo is not None and not contact.strip():  # the settings refuse it too (13c.4)
+        raise ValueError("demo mode needs the privacy page's contact")
     if demo is None and transcripts is not None:
         raise ValueError("local mode writes no transcripts")
     app: ASGIApp = build_api(ready, page, registry, demo, transcripts, contact)

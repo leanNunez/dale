@@ -323,6 +323,13 @@ refuses once `v0.3-<model>.json` is committed. A rerun is written as `-2`, `-3`.
 `uv run python scripts/check_release.py v0.3 --before-tag`, the merge of `dev` to `main` with a
 merge commit, and the tag `v0.3`, whose workflow publishes the image and the release.
 
+**Secret scan on the tag** (log D191): the `report` job runs gitleaks over every commit of every
+ref the checkout fetched (`--all`: every branch and tag of the repository, not only the tag's
+history), then over the checked-out tree. If it stops on an old secret, first confirm that the key
+was rotated, then either commit the finding's `Fingerprint` line to `.gitleaksignore` at the
+repository root (each scan prints its own) or delete the stale branch that holds it, and push the
+tag again. Never ignore a key that is still live.
+
 **Latency** (log D10): after at least 24 hours or 50 turns, copy `scripts/latency_report.py` to
 the server and run `docker logs dale-app-1 2>&1 | python3 latency_report.py`. It prints count,
 p50 and p95 for `message` and `confirm`, and nothing else; hand over only that output. The log

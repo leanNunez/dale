@@ -469,6 +469,7 @@ def test_a_changed_dale_package_in_the_working_tree_fails(repo: Path, change: st
 @pytest.fixture
 def at(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(check_release, "ROOT", repo)
+    monkeypatch.setattr(check_release, "PACKAGE", repo / "src/dale/__init__.py")
     return repo
 
 
@@ -497,6 +498,7 @@ def test_main_refuses_a_tag_that_is_not_a_version_before_any_git_call(
 
 def test_main_exits_2_when_git_cannot_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(check_release, "ROOT", tmp_path)  # not a repository
+    monkeypatch.setattr(check_release, "PACKAGE", tmp_path / "src/dale/__init__.py")
     assert check_release.main([TAG]) == 2
 
 
@@ -670,3 +672,133 @@ def test_no_criterion_record_fails(tmp_path: Path) -> None:
 def test_every_guarded_path_exists_in_this_repository(path: str) -> None:
     """A misspelt guarded path would guard nothing."""
     assert (check_release.ROOT / path).exists()
+
+
+# Slice 18 (the 15a.3 NITs): what a local run of the check can be fooled by.
+@pytest.mark.parametrize("kind", ["symlink", "executable"])
+def test_a_symlinked_or_executable_case_file_is_not_a_case_file(tmp_path: Path, kind: str) -> None:
+    """`ls-tree` lists a symlink as a `blob`, so only mode 100644 counts as one of the 40."""
+    repo = make_repo(tmp_path, cases(39))
+    case = repo / "evals/cases/case-39.yaml"
+    if kind == "symlink":
+        case.symlink_to("case-00.yaml")
+    else:
+        case.write_text("x\n")
+        case.chmod(0o755)
+    release(repo, (NAME, edited(good(repo), "commit", commit(repo, {}, kind))))
+    found = r"not a regular file at \w+: evals/cases/case-39\.yaml|case-39\.yaml is not a case file"
+    with pytest.raises(ReleaseError, match=found):
+        check_release.check(repo, TAG)
+
+
+@pytest.mark.parametrize(("link", "to"), [("src/dale", "elsewhere"), ("db/roles.sql", "README.md")])
+def test_a_guarded_path_that_is_a_symlink_fails(tmp_path: Path, link: str, to: str) -> None:
+    repo = make_repo(tmp_path, {"elsewhere/x.py": "x = 1\n"})
+    (repo / link).parent.mkdir(parents=True, exist_ok=True)
+    (repo / link).symlink_to(Path("../" * link.count("/")) / to)
+    head = commit(repo, {}, "a link")
+    release(repo, (NAME, edited(good(repo), "commit", head)))
+    with pytest.raises(ReleaseError, match=f"not a regular file at .*: {link}"):
+        check_release.check(repo, TAG)
+
+
+@pytest.mark.parametrize("path", [p.replace("x.yaml", "case-00.yaml") for p in GUARDED])
+def test_a_guarded_path_modified_in_the_working_tree_fails(repo: Path, path: str) -> None:
+    """The model, the prices and this script run from the working tree (15a.3 NIT)."""
+    release(repo, (NAME, edited(good(repo), "commit", commit(repo, {path: "kept\n"}))))
+    (repo / path).write_text("changed\n")
+    with pytest.raises(ReleaseError, match=f"working tree differs .*{path}"):
+        check_release.check(repo, TAG)
+
+
+@pytest.mark.parametrize("path", [p for p in GUARDED if p not in (ADR, "evals/pricing.toml")])
+def test_an_untracked_file_under_a_guarded_path_fails(repo: Path, path: str) -> None:
+    release(repo, (NAME, good(repo)))
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text("new\n")
+    with pytest.raises(ReleaseError, match=f"working tree differs .*{path}"):
+        check_release.check(repo, TAG)
+
+
+@pytest.mark.parametrize("variable", ["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"])
+def test_inherited_git_variables_do_not_change_what_is_checked(
+    repo: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    variable: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shell inside another repository's hook or `git rebase -x` exports these."""
+    other = make_repo(tmp_path_factory.mktemp("other"), {})
+    commit(other, {"src/dale/x.py": "x\n"})
+    release(repo, (NAME, good(repo)))
+    where = {"GIT_DIR": other / ".git", "GIT_INDEX_FILE": other / ".git/index"}
+    monkeypatch.setenv(variable, str(where.get(variable, other)))
+    assert NAME in check_release.check(repo, TAG)
+
+
+def guarded_release(repo: Path) -> Path:
+    """A release whose report commit holds `src/dale/x.py`; returns that file."""
+    release(repo, (NAME, edited(good(repo), "commit", commit(repo, {"src/dale/x.py": "kept\n"}))))
+    return repo / "src/dale/x.py"
+
+
+@pytest.mark.parametrize("flag", ["--skip-worktree", "--assume-unchanged"])
+def test_an_index_flag_that_hides_an_edit_to_a_guarded_file_fails(repo: Path, flag: str) -> None:
+    """Either flag makes `git status` skip the file, so an edit to it would not show."""
+    path = guarded_release(repo)
+    git(repo, "update-index", flag, "--", "src/dale/x.py")
+    path.write_text("changed\n")
+    with pytest.raises(ReleaseError, match=r"index flag .*: src/dale/x\.py"):
+        check_release.check(repo, TAG)
+
+
+def test_a_global_excludes_file_does_not_hide_an_untracked_guarded_file(
+    repo: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release(repo, (NAME, good(repo)))
+    home = tmp_path_factory.mktemp("home")
+    (home / "ignore").write_text("*.py\n")
+    (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {home / 'ignore'}\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home))
+    (repo / "src/dale").mkdir(parents=True)
+    (repo / "src/dale/x.py").write_text("new\n")
+    with pytest.raises(ReleaseError, match=r"working tree differs .*src/dale/x\.py"):
+        check_release.check(repo, TAG)
+
+
+def test_an_fsmonitor_hook_does_not_hide_an_edit_to_a_guarded_file(
+    repo: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """A hook that reports no change makes `git status` trust the index."""
+    path = guarded_release(repo)
+    hook = tmp_path_factory.mktemp("hook") / "fsmonitor"
+    hook.write_text('#!/bin/sh\nprintf "token\\0"\n')
+    hook.chmod(0o755)
+    git(repo, "config", "core.fsmonitor", str(hook))
+    git(repo, "config", "core.fsmonitorHookVersion", "2")
+    git(repo, "status", "--porcelain")
+    git(repo, "update-index", "--fsmonitor")
+    path.write_text("changed\n")
+    assert git(repo, "status", "--porcelain", "--", "src/dale") == ""  # hidden without the fix
+    with pytest.raises(ReleaseError, match=r"working tree differs .*src/dale/x\.py"):
+        check_release.check(repo, TAG)
+
+
+def test_main_fails_when_dale_is_imported_from_another_checkout(
+    at: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An editable install of another clone would supply the model and the prices."""
+    release(at, (NAME, good(at)))
+    elsewhere = tmp_path_factory.mktemp("clone") / "src/dale/__init__.py"
+    monkeypatch.setattr(check_release, "PACKAGE", elsewhere)
+    assert check_release.main([TAG]) == 1
+    assert "dale is imported from" in capsys.readouterr().err
+
+
+def test_this_checkout_imports_its_own_dale() -> None:
+    check_release.check_package(check_release.ROOT, check_release.PACKAGE)
+    assert check_release.PACKAGE.resolve().is_relative_to(check_release.ROOT / "src/dale")

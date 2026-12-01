@@ -192,7 +192,7 @@ def test_local_mode_ignores_the_forwarded_header(app: Seen, forwarded: str | Non
 
 def hosts(demo: bool, peer: str = "127.0.0.1") -> TestClient:
     registry = InMemoryRegistry(FakeBackend)
-    modes = (NOTICE, b"k" * 32) if demo else (None, None)
+    modes = (NOTICE, b"k" * 32, None, "privacidad@example.com") if demo else (None, None)
     app = create_app(AllowList.loopback(PORT), lambda: True, None, registry, *modes)
     return TestClient(app, base_url=LOOPBACK, client=(peer, 50000), raise_server_exceptions=False)
 

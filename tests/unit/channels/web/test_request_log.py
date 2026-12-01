@@ -58,7 +58,8 @@ def cost(usage: Sequence[Usage]) -> int:
 
 
 def logged(registry: ConversationRegistry, raising: bool = True) -> TestClient:
-    app = create_app(AllowList.loopback(8000), lambda: True, None, registry, NOTICE, KEY)
+    demo = (NOTICE, KEY, None, "privacidad@example.com")
+    app = create_app(AllowList.loopback(8000), lambda: True, None, registry, *demo)
     log = RequestLog(app, cost, Ticking())
     return TestClient(log, SITE, client=(PEER, 1), raise_server_exceptions=raising)
 
