@@ -9,8 +9,9 @@ business database before anything is called "confirmed".
 > customers, brands and products are invented. No real company, brand or
 > customer data is used anywhere in this repository.
 
-**Status: v0.2, a web page and the terminal.** Claude Haiku 5.5 stays the default model after a
-pre-registered comparison with Claude Sonnet 5.5 (see [Results](#results)).
+**Status: v0.2 is released (a web page and the terminal); v0.3, a public demo, is built and
+waiting for its release gates** ([notes](docs/releases/v0.3.md)). Claude Haiku 5.5 stays the
+default model after a pre-registered comparison with Claude Sonnet 5.5 (see [Results](#results)).
 
 ## What Dale does
 
@@ -105,6 +106,24 @@ reply:
 | Tools used (Herramientas usadas) | Each tool the model called in this conversation, in order, and whether it returned or failed with which error |
 | Stored order (Pedido guardado en la base) | The order as the verifier read it from the database, not as the chat showed it |
 | Verifier verdict (Veredicto del verificador) | The verifier's verdict after each press: verified, not verified with the fields that differ, nothing confirmed, or could not verify |
+
+### The public demo (v0.3)
+
+The same host has two modes. **Local mode** (the default) is the v0.2 behavior above: one fixed
+customer, one live conversation, no limits. **Demo mode** (`DALE_WEB_MODE=demo`) is what runs
+at the public address: demo link **PENDING** (the domain is the owner's choice, not set yet).
+
+- A visitor first reads and accepts the demo notice (fictitious data, conversations kept 30 days,
+  a link to the privacy page), then gets a conversation of their own with a customer of their own.
+- Limits keep it safe to leave open: a few conversations per session a day, turns and conversations per address
+  a day, a cap on the turns in one conversation, a model spend cap of USD 0.50 a day, a turn deadline of 90 s and an operator kill switch.
+  The demo resets every night at 04:00 (Buenos Aires).
+- The host refuses to start with a missing or invalid `DALE_DEMO_*` setting. The settings, the
+  server setup, the deploy and the rollback are in the [runbook](docs/runbook.md); what v0.3
+  contains and what is still pending is in the [release notes](docs/releases/v0.3.md).
+- To see it locally, `scripts/local_demo_run.sh up` runs the real image behind Caddy on loopback
+  with a model stub (no key, no model call); `down` removes it. Its header lists the browser
+  checklist.
 
 The verifier alone: `uv run python -m dale.verifier` reads a JSON request on stdin
 and prints a verdict as JSON.
@@ -214,7 +233,7 @@ false confirmations, unexpected writes, unverifiable runs and runs that raised.
 ## How Claude Code was used
 
 - Spec-driven development: proposal, spec, design and tasks live in `openspec/`.
-- Stacked slices of at most 400 authored lines, each its own branch.
+- Stacked slices of at most 400 authored lines (600 from the v0.3 replan), each its own branch.
 - A separate, blind "what breaks" review per slice; each fix is folded into the
   commit that introduced the defect.
 - Mutation checks: each guard was shown to fail when its code is broken; they are

@@ -110,6 +110,12 @@ def test_the_page_states_what_s8_1_and_s9_6_ask() -> None:
         "{{retention_days}} días",
         "{{contact}}",
         "referencia de la conversación",  # asked in a deletion request (S9.6)
+        "huella con clave de tu dirección ip",  # the daily counters (task 17.2b)
+        "se conservan hasta tres días",
+        "reinicio nocturno",  # the nightly wipe
+        "04:00 (hora de buenos aires)",
+        "no se hacen copias de seguridad de las conversaciones",  # the backups
+        "durante 14 días",
     ):
         assert needed in text, needed
 

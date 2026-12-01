@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Privacidad | Dale</title>
     <link rel="stylesheet" href="/privacidad/privacidad.css" />
-    <!-- Wording pending the owner's approval (task 13c.3). A change to it bumps NOTICE.version. -->
+    <!-- Wording pending the owner's approval (task 13c.3). A change to it after the first public release bumps NOTICE.version (log D189). -->
   </head>
   <body>
     <main>
@@ -28,10 +28,30 @@
         No se guardan la dirección IP ni el agente de usuario del navegador. La demo usa una sola
         cookie técnica de sesión.
       </p>
+      <p>
+        Para limitar el uso diario, la demo cuenta tus conversaciones y mensajes con una huella con
+        clave de tu dirección IP. La clave cambia cada día y sin la clave del
+        servidor la huella no permite recuperar la dirección. Esos contadores se conservan hasta
+        tres días y se borran en la limpieza diaria de medianoche (hora de Buenos Aires).
+      </p>
       <p>Los datos de la demo son ficticios: no escribas datos personales reales.</p>
 
       <h2>Cuánto tiempo</h2>
       <p>Las conversaciones se conservan {{retention_days}} días y luego se borran.</p>
+
+      <h2>Reinicio nocturno</h2>
+      <p>
+        Cada noche, a las 04:00 (hora de Buenos Aires), la demo se reinicia: se terminan las
+        conversaciones abiertas y se borran los clientes y pedidos de prueba que se crearon. El
+        reinicio no borra las conversaciones guardadas, que se conservan hasta cumplir el plazo de
+        arriba.
+      </p>
+
+      <h2>Copias de seguridad</h2>
+      <p>
+        No se hacen copias de seguridad de las conversaciones. Solo se copia, una vez por día y
+        durante 14 días, el registro del gasto del modelo, que no contiene datos de personas.
+      </p>
 
       <h2>Cómo pedir que se borre una conversación</h2>
       <p>
