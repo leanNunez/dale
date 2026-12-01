@@ -36,3 +36,12 @@ def test_readme_names_the_test_admin_url_and_decision_log(name: str) -> None:
     text = (ROOT / name).read_text(encoding="utf-8")
     assert "DALE_TEST_ADMIN_URL" in text
     assert "openspec/changes/archive/2026-11-18-v01-core/decision-log.md" in text
+
+
+@pytest.mark.parametrize("name", README)
+def test_readme_links_the_v03_runbook_and_release_notes(name: str) -> None:
+    text = (ROOT / name).read_text(encoding="utf-8")
+    for target in ("docs/runbook.md", "docs/releases/v0.3.md"):
+        assert f"]({target})" in text
+        assert (ROOT / target).is_file()
+    assert "DALE_WEB_MODE=demo" in text

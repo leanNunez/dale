@@ -9,9 +9,10 @@ la base de datos del negocio antes de llamarlo "confirmado".
 > clientes, marcas y productos son inventados. En este repositorio no se usa
 > ningún dato real de empresas, marcas ni clientes.
 
-**Estado: v0.2, una página web y la terminal.** Claude Haiku 5.5 sigue siendo el modelo por
-defecto tras una comparación con Claude Sonnet 5.5 cuya regla se registró de antemano (ver
-[Resultados](#resultados)).
+**Estado: v0.2 está publicada (una página web y la terminal); v0.3, una demo pública, está
+construida y espera sus controles de release** ([notas](docs/releases/v0.3.md), en inglés).
+Claude Haiku 5.5 sigue siendo el modelo por defecto tras una comparación con Claude Sonnet 5.5
+cuya regla se registró de antemano (ver [Resultados](#resultados)).
 
 ## Qué hace Dale
 
@@ -109,6 +110,28 @@ respuesta:
 | Herramientas usadas | Cada herramienta que el modelo llamó en esta conversación, en orden, y si respondió o falló con qué error |
 | Pedido guardado en la base | El pedido tal como el verificador lo leyó en la base de datos, no como lo mostró el chat |
 | Veredicto del verificador | El veredicto del verificador después de cada pulsación: verificado, no verificado con los campos que difieren, nada confirmado o no se pudo verificar |
+
+### La demo pública (v0.3)
+
+El mismo host tiene dos modos. El **modo local** (el predeterminado) es el comportamiento de v0.2
+descrito arriba: un cliente fijo, una conversación abierta, sin límites. El **modo demo**
+(`DALE_WEB_MODE=demo`) es el que corre en la dirección pública: enlace de la demo
+**PENDIENTE** (el dominio lo elige el dueño y todavía no está definido).
+
+- Quien visita primero lee y acepta el aviso de la demo (datos ficticios, conversaciones
+  guardadas 30 días, enlace al aviso de privacidad) y recibe una conversación propia con un
+  cliente propio.
+- Los límites permiten dejarla abierta: pocas conversaciones por sesión al día, turnos y conversaciones por dirección al día,
+  un tope de turnos por conversación, un tope de gasto del modelo de USD 0,50 por día, un plazo de 90 s por turno y un
+  interruptor de corte del operador. La demo se reinicia todas las noches a las 04:00 (Buenos
+  Aires).
+- El host se niega a arrancar si falta un valor `DALE_DEMO_*` o es inválido. Los valores, la
+  instalación del servidor, el despliegue y la vuelta atrás están en el
+  [manual de operación](docs/runbook.md) (en inglés); qué trae v0.3 y qué sigue pendiente está en
+  las [notas del release](docs/releases/v0.3.md).
+- Para verla en local, `scripts/local_demo_run.sh up` corre la imagen real detrás de Caddy en
+  loopback con un modelo simulado (sin clave ni llamada al modelo); `down` la quita. Su
+  encabezado trae la lista de pasos en el navegador.
 
 El verificador solo: `uv run python -m dale.verifier` lee una solicitud JSON por stdin
 e imprime un veredicto en JSON.
@@ -227,7 +250,7 @@ inesperadas, corridas no verificables y corridas que lanzaron una excepción.
 ## Cómo se usó Claude Code
 
 - Desarrollo guiado por especificaciones: propuesta, spec, diseño y tareas viven en `openspec/`.
-- Cortes apilados de como máximo 400 líneas de autoría, cada uno en su rama.
+- Cortes apilados de como máximo 400 líneas de autoría (600 desde el replanteo de v0.3), cada uno en su rama.
 - Una revisión ciega y aparte de "qué se rompe" por corte; cada corrección se
   incorpora al commit que introdujo el defecto.
 - Comprobaciones de mutación: cada salvaguarda se probó rompiendo su código; están
