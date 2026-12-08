@@ -1,6 +1,6 @@
 # Tasks: Dale v0.3 "Probalo vos" (change `v03-demo`)
 
-Sources: `specs/web-channel/spec.md` (delta W5, W8, W11, W14, W17, W19), `specs/verified-order/spec.md` (delta R9), `specs/demo-operations/spec.md` (O1-O11), `specs/release-gate/spec.md` (G1-G9), `design.md` (DD26-DD46, §1-§16), `proposal.md` and `decision-log.md` (D1-D20 binding, with D20's slice shape superseded for the remaining work by the replan D106-D112; D14 pending).
+Sources: `specs/web-channel/spec.md` (delta W5, W8, W11, W14, W17, W19), `specs/verified-order/spec.md` (delta R9), `specs/demo-operations/spec.md` (O1-O11), `specs/release-gate/spec.md` (G1-G9), `design.md` (DD26-DD46, §1-§16), `proposal.md` and `decision-log.md` (D1-D20 binding, with D20's slice shape superseded for the remaining work by the replan D106-D112; D5 superseded and D14 closed by the free hosting replan D194-D213).
 Preflight: execution_mode auto, artifact_store hybrid, delivery_strategy ask-on-risk, review_budget_lines 600 from slice RP on (400 through slice 11a2; log D107), strict_tdd false (every behavior task still names its test, and RED comes before GREEN).
 The Review Workload Forecast is right below; the Coverage check is at the end of this file.
 
@@ -8,10 +8,10 @@ The Review Workload Forecast is right below; the Coverage check is at the end of
 
 | Field | Value |
 |---|---|
-| Estimated changed lines | About 8,500-10,000 authored lines (sum of the slice ceilings: about 10,450), excluding `openspec/`, recordings, reports, lockfiles and generated contract, TS and notice files |
+| Estimated changed lines | About 8,500-10,000 authored lines (sum of the slice ceilings: about 10,450), excluding `openspec/`, recordings, reports, lockfiles and generated contract, TS and notice files; phase H (log D213) adds up to about 3,300, of which about 690 are deletions |
 | 600-line budget risk | Medium from slice RP on (log D107): every remaining slice is planned at 360 lines or fewer, since actuals ran 1.64 times the plan through slice 10b (log D106); about 4,750 planned lines remain (about 7,800 at that ratio). Through slice 11a2 the budget was 400 and the risk High |
 | Chained PRs recommended | Yes |
-| Suggested split | 72 PRs in table order (41 built through 11a2, 30 left after the replan and slice 18 added by log D193; log D106, D113, D117, D124, D127, D136, D149, D153, D165, D177, D186): 0 → 1a → … → 11a2 → RP → R1a → R1b → R2a → R2b → R2c → R2d → P → 13a → 13a2 → 13b → 13b2 → 13c → 14 → L → L2 → 11b → 12a → 12a2 → 12b → 12b2 → 15a → 15b → 15c → 15c2 → 16a → 16a2 → 16b → 17a → 17 → 18 |
+| Suggested split | 84 PRs in table order (41 built through 11a2, 30 left after the replan and slice 18 added by log D193, then HP and the eleven hosting slices H1-H9b added by log D213; log D106, D113, D117, D124, D127, D136, D149, D153, D165, D177, D186): 0 → 1a → … → 11a2 → RP → R1a → R1b → R2a → R2b → R2c → R2d → P → 13a → 13a2 → 13b → 13b2 → 13c → 14 → L → L2 → 11b → 12a → 12a2 → 12b → 12b2 → 15a → 15b → 15c → 15c2 → 16a → 16a2 → 16b → 17a → 17 → 18 → HP → H1 → H2 → H3 (conditional) → H4 → H4b → H5 → H6 → H7 → H8 → H9 → H9b |
 | Delivery strategy | ask-on-risk |
 | Chain strategy | pending (proposed: feature-branch-chain with `dev` as the tracker branch, as in v0.1 and v0.2) |
 
@@ -110,22 +110,37 @@ Note: through slice 11a2 the budget was 400, and the slices split fourteen times
 | 17a | `feat(evals): number each release run and read the turn latency` (17.9a and the run naming of 17.10; split, log D186) | `v03-slice-17a-latency-runs` | `v03-slice-16b-owner-deploy` | 596 | 15a, L | yes (release gate) | Opus high |
 | 17 | `docs: add the v0.3 runbook, release notes and READMEs` (extended, log D111) | `v03-slice-17-release` | `v03-slice-17a-latency-runs` | 320 | all | no | Sonnet medium |
 | 18 | `fix(release): harden the release check and scan secrets on the tag` (review NITs of 13c, 15a and 15c; log D193) | `v03-slice-18-gate-hardening` | `v03-slice-17-release` | 319 | 15a, 15c, 17 | yes (release gate) | Opus high |
+| HP | `docs(openspec): replan the v0.3 deploy for Render and Supabase free tiers` (log D194-D213) | `v03-replan-free-hosting` | `v03-slice-18-gate-hardening` | 0 | 18 | no | Opus high |
+| H1 | `feat(web): serve the demo behind Render's proxy` (bind, HSTS, client IP header; log D199, D204) | `v03-slice-h1-render-proxy` | `v03-replan-free-hosting` | 340 | 8b, 9e2 | yes (exposure, guard) | Opus high |
+| H2 | `feat(db): bootstrap the Dale roles on a hosted Postgres` (log D201) | `v03-slice-h2-db-bootstrap` | `v03-slice-h1-render-proxy` | 220 | 5a | yes (grants) | Opus high |
+| H3 | `fix(apps): set the session timeouts on each pooled connection` (conditional on 17.6a; log D203) | `v03-slice-h3-pooler-timeouts` | `v03-slice-h2-db-bootstrap` | 150 | 2d2, 17.6a | yes (statement timeout) | Opus high |
+| H4 | `feat(deploy): deploy a release to Render from the owner's machine` (log D198, D202, D211) | `v03-slice-h4-render-deploy` | `v03-slice-h3-pooler-timeouts` (or H2 if H3 is dropped) | 360 | 16b, H2 | yes (shell, credentials) | Opus high |
+| H4b | `feat(deploy): finish a Render deploy with the smoke and the resume` (log D211) | `v03-slice-h4b-deploy-finish` | `v03-slice-h4-render-deploy` | 250 | H4 | yes (shell) | Opus high |
+| H5 | `ci: check the public health every six hours` (log D208) | `v03-slice-h5-keepalive` | `v03-slice-h4b-deploy-finish` | 160 | 15c | yes (credentials) | Opus high |
+| H6 | `test: run the local demo without Caddy or Compose` (log D212) | `v03-slice-h6-local-run` | `v03-slice-h5-keepalive` | 360 | H1, H2, L2 | no | Sonnet high |
+| H7 | `chore(deploy): remove the server deploy script` (deletion only; log D212) | `v03-slice-h7-remove-server-deploy` | `v03-slice-h6-local-run` | 575 | H4b | no | Sonnet medium |
+| H8 | `chore(deploy): remove Caddy, Compose and the database init script` (log D212) | `v03-slice-h8-remove-compose` | `v03-slice-h7-remove-server-deploy` | 280 | H6, H7 | yes (exposure: the key-name scan scope) | Sonnet high |
+| H9 | `docs: move the runbook to Render and Supabase` (log D210) | `v03-slice-h9-runbook` | `v03-slice-h8-remove-compose` | 360 | H8 | no | Sonnet medium |
+| H9b | `docs: amend the hosting records, READMEs and privacy text` (log D205) | `v03-slice-h9b-records` | `v03-slice-h9-runbook` | 220 | H9 | no | Sonnet medium |
 
-Parallelism: one writer at a time, and all slices stay stacked in table order (sequential). The replan (log D108) put the refactors R1 and R2 first, then the press and transcript bounds (P), then the page and packaging (13a-14) and the local end-to-end run (L), so the demo is visitor-visible and runnable before the reset, release and deploy slices; slices 13a-14 and 15a-15b still do not depend logically on 11b-12b.
+Parallelism: one writer at a time, and all slices stay stacked in table order (sequential). The replan (log D108) put the refactors R1 and R2 first, then the press and transcript bounds (P), then the page and packaging (13a-14) and the local end-to-end run (L), so the demo is visitor-visible and runnable before the reset, release and deploy slices; slices 13a-14 and 15a-15b still do not depend logically on 11b-12b. The free hosting replan (log D213) appends phase H after slice 18; it must reach `dev` before 17.10 and 17.13.
 
 ## Hard gates (user-owned, never automated)
 
 | Gate | Task | Why it waits |
 |---|---|---|
 | Privacy contact email and approval of the banner, accept and privacy wording | 13c.3 | Owner's words and a public address (proposal gate 4). It blocks the tag, not slices 14-16b; slice L runs with a placeholder |
-| Buy the server | 17.5 | Spends money (D5) |
-| Domain and DNS | 17.6 | D14 is pending; buying a domain spends money |
-| Demo API workspace and key with its USD 15/month limit; key placed on the server | 17.7 | Account action and credential (D3, D7) |
+| ~~Buy the server~~ | ~~17.5~~ | Superseded 2026-12-08 (log D194): nothing is bought |
+| ~~Domain and DNS~~ | ~~17.6~~ | Superseded 2026-12-08 (log D197): the `onrender.com` subdomain |
+| Supabase free project, Data API off, the database bootstrap and the pooler checks | 17.6a | Account action and the `postgres` credential (log D195, D201, D203); free |
+| Render free web service, registry access and the deploy hook | 17.6b | Account action; the hook is a credential (log D198); free |
+| Demo key and the other secrets placed in Render's environment (the workspace and its USD 15/month limit already exist) | 17.7 | Credential (D3 as amended by D200, D7, D196) |
+| Merge the slice chain bottom-up into `dev` | 17.7a | Explicit approval (D20) |
 | Paid live release eval with the owner's `ant` profile | 17.10 | Spends API credit; it must follow ADR 0013's commit (G3) |
 | Merge the release PR `dev` to `main` | 17.12 | Explicit approval |
 | Tag `v0.3` | 17.13 | Starts the release workflow and publishes the image |
-| Public deploy | 17.14 | Acts on the public server (D2) |
-| Dead-man alert on the server | 17.14a | Acts on the server and the owner's alert channel (log D111) |
+| Public deploy | 17.14 | Acts on the public service (D2, log D211) |
+| Keep-alive and dead-man workflow switched on | 17.14a | Sets a repository variable and sees the alert reach the owner (log D111, D208) |
 | Resume the demo after the first deploy | 17.15 | The first deploy stays `paused, initial` until the owner has looked at it |
 
 ## Work units: tests, harness, rollback
@@ -153,6 +168,7 @@ Parallelism: one writer at a time, and all slices stay stacked in table order (s
 | L2 | `uv run pytest tests/unit/test_local_demo_run.py` | `scripts/local_demo_run.sh up`, the browser checklist, `logs`, `down` (L.3); no key, no live model | `scripts/local_demo_run.sh` |
 | 15 | `uv run pytest tests/unit/test_check_release.py tests/unit/test_release_workflow.py tests/unit/test_scan_image.py` | `uv run python scripts/check_release.py` against a temporary repository; the real workflow runs only on the GATED tag (17.13) | `check_release.py`, `release.yml`, `workflow_call`, `scan_image.sh` |
 | 16 | `uv run pytest tests/unit/test_dale_deploy.py tests/unit/test_deploy_sh.py` | stub `docker`, `ssh`, `gh`, `curl` and `nc` on `PATH`; the real deploy is GATED (17.14); a failed smoke leaves the demo paused for the runbook's manual rollback (log D109) | `deploy/server/dale-deploy.sh`, `deploy/deploy.sh`, `deploy/smoke.sh` |
+| H | `uv run pytest tests/unit/test_web_app.py tests/unit/channels/web tests/unit/apps/demo/test_settings.py tests/integration/test_db_bootstrap.py tests/integration/test_statement_timeout.py tests/unit/test_deploy_sh.py tests/unit/test_keepalive_workflow.py tests/unit/test_release_workflow.py tests/unit/test_local_demo_run.py tests/unit/test_deploy_files.py tests/unit/test_no_api_key_script.py` | the local run of H6.3 (no key, no model); the real service only at the GATED 17.6a-17.15 | the bind and header settings, the HSTS header, `db/roles.sql` and `db/bootstrap.sql`, the `connect` event, `deploy/deploy.sh`, `keepalive.yml`, `scripts/local_demo_run.sh`; the deletions of H7 and H8 revert as files |
 | 17 | `uv run pytest` (full suite), `uv run lint-imports` and the `web` job commands | GATED live run, tag and deploy | `README.md`, `README.es.md`, `docs/runbook.md`, `docs/releases/v0.3.md`, `scripts/latency_report.py`, the privacy page text |
 
 ---
@@ -677,6 +693,8 @@ Model hint: Sonnet high.
 
 ## Phase 14: Image, Compose and Caddy (slice 14, ~330 lines) [critical: exposure]
 
+Note 2026-12-08 (log D212): the image stays; Compose, the Caddyfile and `deploy/db/init.sh` are removed by slice H8, and their file tests with them.
+
 Covers: G6 (S6.3), G7 (no key names), G9 (S9.1 Compose side), DD44, design §9.
 Model hint: Sonnet high.
 
@@ -696,6 +714,8 @@ The domain stays an owner gate (log D14, task 17.6): the Caddyfile reads `{$DALE
   - Done 2026-11-30: the blind review found one blocker, folded into `3233a4f` with RED first (log D132): without a `log` directive Caddy's default logger still writes the client address and the User-Agent on a 502 (any request while the host restarts) and on an aborted response, against the privacy page; the global default log now deletes them, probed on `caddy:2` (2.11.9: the 502 line keeps the error, with no address or header). Checked and fine: a visitor cannot choose the last `X-Forwarded-For` element (several, mixed-case and underscore headers sent: the host gets one, holding Caddy's real peer), only `db` publishes a port (`127.0.0.1`), the app binds `127.0.0.1`, an unset `DALE_DOMAIN` fails closed, no secret in a tracked packaging file or in the image. Seven NITs (log D112), not folded: Docker before 28 lets a host on the same L2 network reach a port published on `127.0.0.1` (the runbook of slice 15 requires Docker 28 or later, or a unix socket with no TCP port); Caddy's admin API on `localhost:2019` is reachable from the host-network app (`admin off`, slice 15 or L); `.dockerignore` re-includes whole trees, so an untracked `.env` under `src/` would reach a local build (add `**/.env*`); the key scan misses `Dockerfile.*`, `Containerfile` and `*.env` outside `deploy/` (none tracked); D133 names a tracked `.env.example` that does not exist; PUBLIC keeps CONNECT and TEMPORARY on the `postgres` database; `${DALE_IMAGE:?}` makes every Compose command need it, the rollback stop of slice 15 included. Size guard 342 / 600.
 
 ## Phase L: Local run of the image, Caddy and a browser (slices L and L2, split from ~240 lines, log D136)
+
+Note 2026-12-08 (log D212): slice H6 rewrites the L2 script to run the image with `docker run`, without Caddy or Compose.
 
 Covers: the first end-to-end run of the whole demo (log D106, D111): G6 (S6.3 local side), G9 (S9.1 local side), O7 (S7.1 in a real browser), W19 (S19.1 in a real browser), O3 (S3.6) and O9 (S9.2) on the captured request log, and the local latency figure for 17.9a.
 Model hint: Sonnet high.
@@ -810,6 +830,8 @@ Model hint: Opus high.
 
 ## Phase 16a: Server deploy (slice 16a, ~220 lines) [critical: shell, SSH]
 
+Note 2026-12-08 (log D211, D212): there is no server; slice H4 moves the image check, the deploy pause and the migration to the owner's script, and slice H7 removes `dale-deploy.sh` and its test. The tasks below stay ticked as history.
+
 Covers: G8 (S8.1 server half, S8.3, S8.5), threat matrix (shell and SSH). Trimmed by the replan (log D109): the `rollback` command (G8 S8.4) becomes a manual runbook step (17.2).
 Model hint: Opus high.
 
@@ -822,6 +844,8 @@ Model hint: Opus high.
   - Done 2026-11-30: the blind review found no blocker (log D112): both arguments are matched by anchored patterns before any command and every expansion is quoted; migrate and `up -d app` run the content-addressed `@sha256` reference, so a moved tag is pulled but never run; a failed migration (one transaction) leaves the old container serving and resumes only the script's own pause, handed back to the reset when one is pending (D172); a failed start or health check exits 1 with the demo paused and `previous` printed; the first deploy reseeds at the host's first tick under `paused(initial)` and does not open on an empty catalog; `admin off` breaks nothing. Folded as root hardening (log D177): a fixed `PATH` and no `DOCKER_*`/`COMPOSE_*` variables as root, with the path and wait overrides ignored there; the deploy tree must be the running user's and not group- or world-writable, links refused; the wait parsed in base 10; every Docker failure exits 1, `up -d app` naming the rollback; a lost `state/` with a running app stops the script; and (slice 16a2) a reset deferred by a deploy pause requests itself, so the deploy resume hands the pause back instead of opening on yesterday's data. Runbook notes went to 16b.1 and 17.2. Size guard 590 / 600 (16a) and 33 / 600 (16a2).
 
 ## Phase 16b: Owner deploy and smoke check (slice 16b, ~240 lines) [critical: shell, SSH]
+
+Note 2026-12-08 (log D211, D212): slices H4 and H4b replace the SSH path of `deploy.sh` with the Render deploy hook; `deploy/smoke.sh` stays as it is.
 
 Covers: G8 (S8.1, S8.2 report side), G9 (S9.1-S9.3), G6 (S6.3 public side), threat matrix (shell and SSH). Trimmed by the replan (log D109): the automatic rollback, the second smoke and the conditional resume after a failed smoke become a manual runbook step (17.2).
 Model hint: Opus high.
@@ -857,10 +881,13 @@ Model hint: Sonnet medium.
   - Done 2026-11-30 in `022c805` (slice 17): `docs/releases/v0.3.md` with the scope, the migrations (0006, 0007, additive), the known pending list (the deferred items of D109 included), the local latency floor of 17.9a beside the 90 s deadline (messages 62-144 ms, presses 638-1104 ms, marked as a floor with no p50 or p95), and marked PENDING placeholders for the domain, the image digest, the live report result, the `check_release.py` result and the live latency (17.11, 17.15a).
 - [x] 17.4 Run the full suite on the slice head: `uv run pytest`, both models' replay, `uv run lint-imports` (18 kept), ruff, ruff format check, mypy strict, the `web` job commands and `bash scripts/check_no_api_key.sh`.
   - Done 2026-11-30 (results in the release notes; run on the working tree that became `022c805` and `1a84379`, which differ from it only in Markdown, the page file and its tests): `uv run --locked pytest` 3429 passed (database on port 55432); `pytest evals --model` 120 passed for each of `claude-haiku-5-5` and `claude-sonnet-5-5`; `lint-imports` 18 kept; `ruff check` and `ruff format --check` clean (357 files); `mypy` strict clean (302 files); `apps/web`: `npm run gen:contract` no diff, typecheck, lint and `npx vitest --run` (562 tests in 20 files) green; `scripts/check_no_api_key.sh` clean. Size guard 543 / 600 before the review folds (559 / 600 after them) against `v03-slice-17a-latency-runs`. No model was called.
-- [ ] 17.5 **GATED (user)**: buy the server (D5). Never automated.
-- [ ] 17.6 **GATED (user)**: choose the domain (D14), buy it if needed and set DNS; the orchestrator then records D14 in `openspec/changes/v03-demo/decision-log.md`. Never automated.
-- [ ] 17.7 **GATED (user)**: create the demo API workspace and key with its USD 15/month limit, place the key in the root-only app env file on the server, and set the other root-only files per the runbook. No key in any tracked file or CI. Never automated.
-- [ ] 17.8 Confirm every slice from 1a to 16b and this slice's docs are on `dev`, and that `prompt_fingerprint()` still equals the pin.
+- ~~17.5~~ Superseded 2026-12-08 (log D194): no server is bought; the demo runs on a Render free web service and a Supabase free project.
+- ~~17.6~~ Superseded 2026-12-08 (log D197): D14 is closed with the `<service>.onrender.com` subdomain; no domain or DNS is bought. The service name, which fixes the URL, is chosen in 17.6b.
+- [ ] 17.6a **GATED (user)**: after slice H2 is on its branch, create the Supabase free project in the region nearest the planned Render region, turn the Data API off, note the PostgreSQL major (16 or later, log D201), and run `db/bootstrap.sql` as `postgres` from a pinned `postgres:17` container with the three passwords from the owner's own environment. Then run the runbook's two checks through the session pooler: `SHOW statement_timeout` as `dale_app` with the startup options (decides H3, log D203) and a connection to the `dale` database. The owner hands over only the results, never a URL or password. Never automated.
+- [ ] 17.6b **GATED (user)**: during 17.14, after the `--first` migration: create the Render free web service from the image reference `deploy/deploy.sh --first` printed, in the region nearest the Supabase project; make the GHCR package public or give Render a read-only registry credential (log D198); choose the service name (the orchestrator records the URL in the docs); set the health check path per log D209; copy the deploy hook URL into the owner's own environment as `DALE_RENDER_DEPLOY_HOOK`. Never automated.
+- [ ] 17.7 **GATED (user)**: rewritten 2026-12-08 (log D196, D200): the demo workspace and its USD 15/month limit already exist (D7) and draw on the Max plan's API credit; with 17.6b, place in Render's environment the demo key, the session secret, the app and verifier pooler URLs (`sslmode=require`) and the other variables the runbook names (`DALE_WEB_MODE=demo`, `DALE_WEB_BIND=0.0.0.0`, the port, the allowed host and origin, `DALE_DEMO_CLIENT_IP_HEADER=CF-Connecting-IP`, `DALE_DEMO_CONCURRENT_TURNS=2`, the contact of 13c.3). The owner URL and the hook stay on the owner's machine. No key in any tracked file or CI. Never automated.
+- [ ] 17.7a **GATED (user)**: merge the slice chain bottom-up into `dev` (D20), phase H included. Never automated.
+- [ ] 17.8 Confirm every slice from 1a to 16b, this slice's docs, slice 18 and phase H (H1-H9b, with H3 run or dropped by its row) are on `dev`, and that `prompt_fingerprint()` still equals the pin.
 - [ ] 17.9 Re-check both models' published prices. If they changed, update `evals/pricing.toml` and `src/dale/apps/demo/prices.py` in one commit on `dev` before the live run (guarded paths). Also check from the provider's published documentation whether a request answered with a 4xx or 5xx is billed; until that is verified the ledger keeps charging such an attempt at its worst case (log D110), and a change to that rule is a new decision row and its own slice.
   - Checked 2026-12-01 (not ticked: it repeats right before 17.10 if that run is on a later day): the published pricing page (platform.claude.com/docs/en/about-claude/pricing) gives exactly the pinned figures for both models: Haiku 5.5 $0.10 input, $0.50 output, $0.125 5m cache write, $0.01 cache read up to 100,000 prompt tokens and $0.50 / $2.50 / $0.625 / $0.05 above (prompt length counts cache reads and writes, each request priced on its own); Sonnet 5.5 $2 / $10 / $2.50 / $0.10 with no long-context tier. No change to `evals/pricing.toml` or `prices.py`. Neither the pricing page nor the API errors page says whether a request answered 4xx or 5xx is billed (only a failed web search is said to be free), so the ledger keeps charging such an attempt at its worst case (log D110).
 - [x] 17.9a Latency (before 17.10; log D10, D111): a small reader (`scripts/latency_report.py`, with `tests/unit/test_latency_report.py`) takes request log lines on stdin and prints the count, p50 and p95 of `latency_ms` for `route: message`, and the same for `confirm`; run it on the request log captured in slice L and record the figures beside the 90 s deadline in `docs/releases/v0.3.md`. The local run uses a model stub, so its figures are the host's own floor, not the live model's.
@@ -872,10 +899,10 @@ Model hint: Sonnet medium.
   - Note 2026-11-30 (slice 17a): the local figure is the L.3 one recorded under 17.9a (messages 62-144 ms, presses 638-1104 ms, a floor); the reader is `python3 scripts/latency_report.py < request.log`.
 - [ ] 17.12 **GATED (user)**: merge the release PR `dev` to `main` with a merge commit (not squash or rebase), so the report commit stays an ancestor of the tag (G5 S5.3). Never automated.
 - [ ] 17.13 **GATED (user)**: tag `v0.3` on `main` and push it; the release workflow runs (S1.1) and records the digest (S6.1). The orchestrator only reads the result. Never automated.
-- [ ] 17.14 **GATED (user)**: the first public deploy with `deploy/deploy.sh v0.3` from the owner's machine; the smoke check passes (S8.1, S9.1) and the demo stays `paused, initial`. Never automated.
-- [ ] 17.14a **GATED (user)**: install the runbook's dead-man alert (the cron entry on the server and the owner's alert channel) and see it fire once on the `paused, initial` demo (exit 4). Never automated.
-- [ ] 17.15 **GATED (user)**: after a look, the owner resumes the demo on the server. Never automated.
-- [ ] 17.15a After the first live hours (at least 24 hours or 50 turns, whichever comes first), the owner runs the 17.9a reader on the server's request log and hands over only its output; the orchestrator records p50 and p95 against the 90 s deadline in the release notes and adds a decision row that keeps or changes the deadline (log D10).
+- [ ] 17.14 **GATED (user)**: rewritten 2026-12-08 (log D211): the first public deploy from the owner's machine: `deploy/deploy.sh --first v0.3` (digest check and migration; no pause, since no control row exists yet), then 17.6b and 17.7 (creating the service deploys that digest), then, once the dashboard shows it live, `deploy/deploy.sh finish --first v0.3`: the smoke passes (S8.1, S9.1) and the demo stays `paused, initial`. Also checked here: Render's wake time, the reseed after a wake, the health probe of D209 and the pool against the session pooler (design §16). Never automated.
+- [ ] 17.14a **GATED (user)**: rewritten 2026-12-08 (log D208): set the repository variable `DALE_DEMO_URL` to `https://<service>.onrender.com`, run the keep-alive workflow once by hand and see it pass, then see it fire once (suspend the service, run it, receive GitHub's failure email, resume the service). Never automated.
+- [ ] 17.15 **GATED (user)**: after a look, the owner resumes the demo from their machine (`python -m dale.apps.demo resume` in the released image against the pooler, log D210), then runs the forged `CF-Connecting-IP` check of design §16 and hands over its counts. Never automated.
+- [ ] 17.15a After the first live hours (at least 24 hours or 50 turns, whichever comes first), the owner runs the 17.9a reader on the request log from Render's log view (log D210) and hands over only its output; the orchestrator records p50 and p95 against the 90 s deadline in the release notes and adds a decision row that keeps or changes the deadline (log D10).
 - [x] 17.16 Closing: blind review of the docs diff (log D112 applies), PR body with "Known pending items", size guard output (/ 600, before 17.12).
   - Done 2026-11-30: the blind review of the docs diff found no blocker and 13 NITs (log D112 applies); all folded, docs and the page test only, into `022c805` and `1a84379` (autosquashed). Privacy page: the counter hash is not recoverable only without the server's key, and counters are kept up to three days and deleted in the daily midnight purge (N1, N2; the same in the log row D188). Runbook: the 04:00 setting and the page (N3); the server order of a deploy (N4); the recreate command with the digest, `--no-deps` (N5); rollback step 2 falling to step 3, the rolled-back record on resume, and the failed start or `/health` case (N6-N8); the `daily cap` label and the exit-1 cases of `reset` and `purge` (N9); the real drain and stop-grace constraint (N10); three helper scripts (N11); a command-scoped `Defaults!` line (N12); the restore path, `-mtime +13`, the app-log age note and the counter purge timing (N13). READMEs: no per-session turn limit. Release notes: O9 S9.5 named with the failure export. Checks after the folds: README and page tests 17 passed, `check_no_api_key.sh` clean, no `.py` source changed. Size guard 559 / 600 against `v03-slice-17a-latency-runs`. The PR body carries the Known pending items.
 
@@ -895,19 +922,100 @@ Model hint: Opus high.
 - [x] 18.5 Closing: blind review by the coordinator (log D112 applies), PR body with "Known pending items", size guard output (/ 600).
   - Done 2026-12-01 in `6b11881` and this commit (log D190, D191, D193): the blind review found no blocker; it checked the gitleaks 8.30.1 sum against the published checksums file and ran the binary (no leak in 382 commits or the tree). Folded, RED first, into the feature commit: the check fails when `git ls-files -v` shows a guarded file flagged assume-unchanged (lowercase tag) or skip-worktree (`S`), and git runs with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` and `-c core.fsmonitor=false` (tests: both index flags, a global `core.excludesFile` hiding an untracked guarded file under a temporary `HOME`, an fsmonitor hook that reports no change). Mutations killed: no system and global override, the global file kept, fsmonitor left on, no flag check, either flag allowed (the `GIT_CONFIG_NOSYSTEM` half alone has no test: a system file cannot be pointed at once `GIT_*` is stripped). Docs: D191 and the runbook's release section give the remedy when an old, rotated secret blocks the scan (`.gitleaksignore` fingerprint, or delete the stale branch) and say `--all` reads every fetched ref; Known pending gains the merge-resolution secret and the `dale.__file__`-only package check. Checks on `6b11881`: `pytest tests/unit` 3062 passed, `ruff check`, `ruff format --check`, `mypy` strict (302 files), `lint-imports` (18 kept), actionlint and `scripts/check_no_api_key.sh` clean; the full suite (3465) and both replay evals (120 each) passed before the folds, which touch no database code. Size guard 319 / 600 against `v03-slice-17-release`. No model was called.
 
+## Phase H: Free hosting on Render and Supabase (slices HP and H1-H9b, log D194-D213) [critical: exposure, guard, credentials]
+
+Covers: log D194-D213, design §9 (the hosting block), §11 (the rows added 2026-12-08) and §16 (the unverified items). Each behavior change amends its spec requirement with a dated note in this change's delta spec, as P.0 and 12b.0 did: W1 and W8 (H1.0), G8 and G9 (H4.0), O6 S6.4 and O11 (H5.0). Every slice stacks on the previous one in table order, on top of slice 18; the hosting code must be on `dev` before the live run (17.10) and the tag (17.13), which fix the image.
+Model hint: per slice in the PR table.
+
+### Slice HP: replan (0 counted lines)
+
+- [ ] HP.1 This replan: decision rows D194-D213, the dated notes in `design.md`, this phase and the gate changes in Phase 17, on `v03-replan-free-hosting` (base `v03-slice-18-gate-hardening`).
+
+### Slice H1: serve the demo behind Render's proxy (~340 lines) [critical: exposure, guard]
+
+- [ ] H1.0 Spec: dated notes in `specs/web-channel/spec.md`: W1 (demo mode may bind `0.0.0.0` through `DALE_WEB_BIND`; local mode binds loopback only) and W8 (the client IP header mode of log D204), each with its scenarios (a header present once, absent, repeated, with a port; a forged `X-Forwarded-For` ignored; local mode reads no header).
+- [ ] H1.1 RED in `tests/unit/test_web_app.py`: `DALE_WEB_BIND` in local mode exits 2 naming only the variable; demo mode accepts exactly `127.0.0.1` (the default) and `0.0.0.0`; `server_config` gets that host and keeps `proxy_headers=False`, one worker and no server header.
+- [ ] H1.2 RED in `tests/unit/apps/demo/test_settings.py` and `tests/unit/channels/web/test_client_ip.py` (and the guard tests): `DALE_DEMO_CLIENT_IP_HEADER` accepts `CF-Connecting-IP` or `True-Client-IP` in any case, anything else exits 2; with it set, the address is that header's one value parsed whole (S8.5-S8.7 shapes), and two fields, a list, a port, an empty value or no header give `invalid_request` before any handler; the peer and `X-Forwarded-For` change nothing; unset, every DD36 test passes unchanged.
+- [ ] H1.3 RED: every demo-mode response carries `Strict-Transport-Security: max-age=31536000` with no `includeSubDomains` (log D197), refusals included; local mode sends none.
+- [ ] H1.4 GREEN: `src/dale/apps/web.py` (the bind, its docstring), `src/dale/apps/demo/settings.py`, `src/dale/channels/web/client.py` and `guard.py` (the mode is passed in by `create_app`; the channel still imports nothing from `apps`), and the demo security headers.
+- [ ] H1.5 Closing: blind review (focus: no path where a caller picks the counted address; local mode unchanged; log D112 applies), PR body with "Known pending items", size guard output (/ 600).
+
+### Slice H2: bootstrap the roles on a hosted Postgres (~220 lines) [critical: grants]
+
+- [ ] H2.1 RED in `tests/integration/test_db_bootstrap.py` on CI's Postgres 17: a role with `LOGIN CREATEROLE CREATEDB NOSUPERUSER`, as Supabase's `postgres`, runs `db/roles.sql` and then the bootstrap script with three passwords from the environment; the three roles exist, none is a superuser, `dale_verifier` keeps `default_transaction_read_only`, a scratch database is owned by `dale_owner`, each role logs in with its password, and `alembic upgrade head` as `dale_owner` passes; `roles.sql` run twice changes nothing; run as a superuser over a `dale_app` made superuser beforehand, it raises.
+- [ ] H2.2 GREEN: `db/roles.sql` (no `NOSUPERUSER` in the `ALTER ROLE`; the assertion; the header names both paths) and `db/bootstrap.sql` (psql: `\ir roles.sql`, `GRANT dale_owner TO CURRENT_USER WITH SET TRUE`, `CREATE DATABASE` owned by `dale_owner` with the name as a psql variable, the passwords through `\getenv`; no password in the file). `db/roles.sql` is a guarded path, so this lands before 17.10.
+- [ ] H2.3 Check: `tests/conftest.py`, CI and `alembic check` run `roles.sql` as before; the key-name scan passes.
+- [ ] H2.4 Closing: blind review (focus: no grant wider than before; dev and CI keep the no-superuser guarantee; log D112 applies), PR body with "Known pending items", size guard output (/ 600).
+
+### Slice H3: session timeouts through the pooler (~150 lines, conditional on 17.6a) [critical: statement timeout]
+
+- [ ] H3.0 After 17.6a, a dated decision row: the pooler keeps the startup options, so this slice is dropped (tasks marked so); or it refuses or ignores them, so the slice runs.
+- [ ] H3.1 RED in `tests/integration/test_statement_timeout.py`: `app_engine` sends no startup `options`, and every new connection still shows 5 s, 3 s and 30 s (`SHOW`); a `SET` that fails makes the connection fail (fail closed); S9.10 passes unchanged.
+- [ ] H3.2 GREEN: a SQLAlchemy `connect` event in `src/dale/apps/compose.py` that sets the three values and commits before the pool hands the connection out.
+- [ ] H3.3 Closing: blind review (log D112 applies), PR body with "Known pending items", size guard output (/ 600).
+
+### Slice H4: deploy a release to Render (~360 lines) [critical: shell, credentials]
+
+- [ ] H4.0 Spec: dated notes in `specs/release-gate/spec.md`: G8 (start the new version with the deploy hook and the digest; migrations from the owner's machine; the restart of the previous version stays manual, log D109) and G9 (secrets in Render's environment and on the owner's machine instead of root-only files; the database is a hosted service reached over TLS; the port check stays).
+- [ ] H4.1 RED in `tests/unit/test_deploy_sh.py` (stub `gh`, `docker` and `curl` on `PATH` that log argv): a bad version, `DALE_DOMAIN`, `DALE_RENDER_DEPLOY_HOOK` (`https://api.render.com/deploy/srv-…?key=…` only) or owner env file path is refused before `gh` or `docker`; the digest is read as in D182; a `:<version>` that does not resolve to the digest pauses nothing (S8.5); `pause --reason deploy` runs before the migration, `--first` skips it; a failed migration runs `resume --if-reason deploy`, exits 1 and calls no hook (S8.3); the hook is POSTed once with `imgURL` set to `ghcr.io/leannunez/dale@sha256:<digest>`, URL-encoded, and its URL reaches `curl` on stdin (`--config -`), so it is in no argv and in no output; with `--first` and no hook set, the script prints the image reference and stops after the migration.
+- [ ] H4.2 GREEN: `deploy/deploy.sh` (the SSH path removed; `dale-deploy.sh` is no longer called and goes in H7).
+- [ ] H4.3 Closing: blind review (focus: every argument validated before use; the hook never printed; nothing paused on a refused image; log D112 applies), PR body with "Known pending items", size guard output (/ 600).
+
+### Slice H4b: finish a Render deploy (~250 lines) [critical: shell]
+
+- [ ] H4b.1 RED in `tests/unit/test_deploy_sh.py`: `deploy.sh finish <version>` runs `deploy/smoke.sh` against `DALE_DOMAIN`, then `resume --if-reason deploy` once on a pass (0 and 5 are success, D172; 3 fails with no retry, D177); `finish --first` runs the smoke and resumes nothing, printing that the demo stays paused (initial) (S8.1); a failing smoke resumes nothing, prints the rollback (the hook with the previous release's digest) and exits 1 (S8.2 report side); every smoke test passes unchanged.
+- [ ] H4b.2 GREEN: `deploy/deploy.sh`.
+- [ ] H4b.3 Closing: blind review (focus: resume only after a passing smoke; log D112 applies), PR body with "Known pending items", size guard output (/ 600).
+
+### Slice H5: keep-alive and dead-man workflow (~160 lines) [critical: credentials]
+
+- [ ] H5.0 Spec: dated notes in `specs/demo-operations/spec.md`: O6 S6.4 (on a sleeping host the heartbeat ages and `status` exits 4; the dead-man is the keep-alive's `/health`; a paused demo is read by `status` after a wake) and O11 (the reset runs at the first tick at or after the reset time; a sleeping host's first tick is after its wake, log D207).
+- [ ] H5.1 RED in `tests/unit/test_keepalive_workflow.py`: triggers are `schedule` (every 6 hours) and `workflow_dispatch` only; `permissions: {}`; no `uses:`, no checkout and no `secrets.` reference; the job runs only `if: vars.DALE_DEMO_URL != ''` and passes the URL through `env`, never inside `run` (the every-workflow tests of `test_release_workflow.py` must pass too); it has a `timeout-minutes`; its script, run with a stub `curl`, passes on 200 with the JSON envelope, passes after a wake page followed by that answer, fails when no such answer comes within 120 s, and refuses a URL that is not `https://<host>` with no path.
+- [ ] H5.2 GREEN: `.github/workflows/keepalive.yml` and its script (inline or under `scripts/`).
+- [ ] H5.3 Closing: blind review (focus: no credential, no visitor, no model call; log D112 applies), PR body with "Known pending items", size guard output (/ 600).
+
+### Slice H6: local run without Caddy or Compose (~360 lines)
+
+- [ ] H6.1 RED in `tests/unit/test_local_demo_run.py` (stub `docker`): `up` starts `postgres:17` pinned by digest on a random `127.0.0.1` port, runs the H2 bootstrap and the migrations in the image, then the image in demo mode with `DALE_WEB_BIND=0.0.0.0` published on `127.0.0.1` only and no client IP header (a published peer is not loopback, so the peer is the address, D204); the model stub shares the app container's network namespace, so its URL stays loopback (log D134); no Caddy; `logs` prints the host's log; `down` removes the containers and the volume it made and nothing else.
+- [ ] H6.2 GREEN: `scripts/local_demo_run.sh` and the L.3 browser checklist in its header (the IP check reads the host's log only).
+- [ ] H6.3 Runtime harness (no key, no model call): `up`, the checklist in a browser, `logs`, `down`; results in the PR body.
+- [ ] H6.4 Closing: blind review (log D112 applies), PR body with "Known pending items", size guard output (/ 600).
+
+### Slice H7: remove the server deploy script (~575 lines, deletion only)
+
+- [ ] H7.1 Delete `deploy/server/dale-deploy.sh` and `tests/unit/test_dale_deploy.py`; the PR body shows that nothing tracked calls or names them (`git grep`), outside `openspec/` and dated history.
+- [ ] H7.2 Closing: review by file list (a pure deletion), PR body with "Known pending items", size guard output (/ 600).
+
+### Slice H8: remove Caddy, Compose and the database init script (~280 lines)
+
+- [ ] H8.1 Delete `deploy/Caddyfile`, `deploy/compose.yml` and `deploy/db/init.sh`; `tests/unit/test_deploy_files.py` keeps only the `Dockerfile` and `.dockerignore` tests; `scripts/check_no_api_key.sh` drops the Caddyfile from its scope (the extensionless scripts under `deploy/` stay) with its cases in `tests/unit/test_no_api_key_script.py`; the `Dockerfile` still copies `db/roles.sql`.
+- [ ] H8.2 Closing: blind review (log D112 applies), PR body with "Known pending items", size guard output (/ 600).
+
+### Slice H9: runbook for Render and Supabase (~360 lines)
+
+- [ ] H9.1 Rewrite `docs/runbook.md` (variable names only, markdown): the Supabase project (region, Data API off, pooler URLs with `sslmode=require`, the 7-day pause); the bootstrap and the checks of 17.6a; the Render service (image by digest, registry access, region, environment names, the health check path of D209, `DALE_DEMO_CONCURRENT_TURNS=2`); the first deploy and later ones (H4, H4b); every operator command in its `docker run` form with its exit codes, waking the host before `status`; rollback; the spend-ledger dump before each deploy; the keep-alive (the variable, a test run, re-enabling it after 60 quiet days); the incident order (pause, disable the key, suspend the service); the latency reader on Render's logs. The server, SSH, sudoers, Caddy and Docker 28 sections go.
+- [ ] H9.2 Closing: blind review of the docs diff (log D112 applies), PR body with "Known pending items", size guard output (/ 600).
+
+### Slice H9b: hosting records, READMEs and privacy text (~220 lines)
+
+- [ ] H9b.1 `docs/decisions/0012-hosting-release-deploy.md`: a dated section for log D194-D212; dated notes in ADR 0005 (the demo-mode bind, D199) and ADR 0010 (the client IP header, D204).
+- [ ] H9b.2 `README.md` and `README.es.md`: the demo link as `https://<service>.onrender.com` until 17.6b names it, and the cold-start wait; `docs/releases/v0.3.md`: the hosting and the known pending items of design §16.
+- [ ] H9b.3 The privacy page draft of log D205 in `apps/web/public/privacidad/index.html`, with its test in `tests/unit/channels/web/test_page_files.py`; `NOTICE.version` stays 1 (D189); the wording goes to the owner with 13c.3.
+- [ ] H9b.4 Closing: blind review of the docs diff (log D112 applies), PR body with "Known pending items", size guard output (/ 600).
+
 ---
 
 ## Known pending
 
 Not tasks; copied into PR bodies and the release notes.
 
-- D14: the demo domain is still open; it blocks the Caddyfile value, the allow-list, the HSTS scope and the smoke targets (not before slice 16).
+- ~~D14: the demo domain is still open.~~ Closed 2026-12-08 (log D197): `<service>.onrender.com`.
 - httpx timeouts bound each I/O phase, not the total; measured on the release live run (design §13).
 - The byte bound on input tokens is an assumption, checked by the replay test (6a.4): the recordings use at most 0.35 of it.
 - Conversation state is in memory only; a deploy or restart drops live conversations.
 - Per-session limits are defeated by cookie churn; the per-IP limits are the real bound (log D17).
 - Carried from v0.2: claim detector false alarms, the "$" grader echo, paraphrase misses, the `Money` 2^53 bound, the SSE live reveal, the LLM claim judge.
-- Single VPS: patching and backups are in the runbook; no high availability.
+- Free tiers (log D194-D212): one Render instance at 0.1 CPU that sleeps after 15 idle minutes and wakes in about a minute, so the first visitor waits and may see `demo_paused` while an overdue reset runs; a Supabase project that pauses after 7 idle days unless the keep-alive runs; the spend ledger is copied only before each deploy; a paused demo does not alert; no high availability. The unverified items are listed in design §16 and checked at gates 17.6a-17.15.
 - A real screen-reader check of the new live states, by hand.
 - The 90 s deadline is revisited after the p50 and p95 of tasks 17.9a (local floor) and 17.15a (first live hours); the eval reports hold no latency (log D10).
 - Deferred by the replan (log D109): the failure export (O10 S10.1, S10.2, and O9 S9.5 with it), the host-reported daily cap (log D59), the automatic rollback after a failed smoke (G8 S8.2 restart side, S8.4; a manual runbook step), the run selection by adding commit and the measurement-path rule of the release check (G3 S3.4-S3.6; selection by the highest run suffix, and the measurement rule as a process rule), and the threat tests on the owner's own repository (`--upload-pack` text, malformed tag, literal pathspecs).
@@ -947,7 +1055,7 @@ Every requirement and scenario of the four specs maps to at least one task. Unco
 | O S4.2, S4.5 | 6b.1, 9e.3 | O S4.8 | 9e.2 |
 | O S5.1, S5.5 | 7a.1, 9e.3 | O S5.2, S5.3 | 9e.3 |
 | O S5.4 | 9d.2b | O S6.1 | 7b.1, 10.2a, 12b.3 |
-| O S6.4 (added by P.0) | P.5, 17.2, 17.14a | | |
+| O S6.4 (added by P.0) | P.5, 17.2, 17.14a; H5.0, H5.1 (log D208) | | |
 | O S6.2, S6.3 | 7a.3 | O S7.1 | 13b.1 |
 | O S7.1 (browser) | L.3 | | |
 | O S7.2 | 8a.1, 9d.2b, 9e.1 | O S7.3 | 9d.2b |
@@ -969,9 +1077,10 @@ Every requirement and scenario of the four specs maps to at least one task. Unco
 | G S4.6 | 6a.1, 15b.1 | G S5.1-S5.4 | 15b.1, 17.12 |
 | G S6.1 | 15c.1, 17.13 | G S6.2 | 15c.3 |
 | G S6.3 | 14.4, 16b.2, L.3 | G S7.1 | 14.3, 15c.4 |
-| G S7.2 | 15c.1 | G S8.1 | 16a.1, 16b.1, 17.14 |
-| G S8.2 | 16b.1 (exit 1 and report); the restart of the previous version is deferred to the runbook, 17.2 (log D109) | G S8.3, S8.5 | 16a.1 |
+| G S7.2 | 15c.1 | G S8.1 | 16a.1, 16b.1, 17.14; H4.1, H4b.1 (log D211) |
+| G S8.2 | 16b.1, H4b.1 (exit 1 and report); the restart of the previous version is deferred to the runbook, 17.2 (log D109) | G S8.3, S8.5 | 16a.1; H4.1 (log D211) |
 | G S8.4 | deferred to the runbook, 17.2 (log D109) | | |
-| G S9.1 | 14.1, 14.4, L.3, 16b.2, 17.14 | G S9.2, S9.3 | 16b.2 |
+| G S9.1 | 14.1, 14.4, L.3, 16b.2, 17.14; H4.0 (amended, log D200) | G S9.2, S9.3 | 16b.2; H1.3 (HSTS from the app) |
+| W S8.5-S8.7 header mode, W1 demo bind (added by H1.0) | H1.1, H1.2 | O S11 sleeping host (added by H5.0) | existing 12b tests (log D207), 17.14 |
 
-Requirements: W5, W8, W11, W14, W17, W19, R9, O1-O11 and G1-G9 each map to the tasks of their scenarios above; O10 is deferred whole (log D109), and each deferred scenario carries a dated note in its spec. Slices R1 and R2 change no behavior, so they cover no scenario; their proof is the unchanged suite and replay evals (R1.7, R2.4). Threat matrix (design §11): Git repository selection → its tests are deferred (log D109), and 15a.2 keeps the fixed argv, no shell and `--` before pathspecs; push state → 15c.1; shell and SSH → 16a.1, 16b.1; rows marked N/A are omitted.
+Requirements: W5, W8, W11, W14, W17, W19, R9, O1-O11 and G1-G9 each map to the tasks of their scenarios above; O10 is deferred whole (log D109), and each deferred scenario carries a dated note in its spec. Slices R1 and R2 change no behavior, so they cover no scenario; their proof is the unchanged suite and replay evals (R1.7, R2.4). Threat matrix (design §11): Git repository selection → its tests are deferred (log D109), and 15a.2 keeps the fixed argv, no shell and `--` before pathspecs; push state → 15c.1; shell and SSH → 16a.1, 16b.1, then H4.1 and H4b.1; exposure → H1.1, H1.3; client IP → H1.2; credentials → H2.1, H4.1, H5.1 (rows added 2026-12-08); rows marked N/A are omitted.
