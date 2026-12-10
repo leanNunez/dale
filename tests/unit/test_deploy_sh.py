@@ -1,8 +1,10 @@
-"""`deploy/deploy.sh` and `deploy/smoke.sh` (slice 16b; design §9; G8 S8.1, S8.2 report side, G9
-S9.1-S9.3, G6 S6.3 public side; log D178-D182): the owner's half of a deploy. Stub `gh`, `ssh`,
-`curl` and `nc` first on `PATH` log their argv one field a tab; nothing reaches a network, a
-server or a key. `curl` answers each URL with a canned response (status line, headers, body)."""
+"""`deploy/deploy.sh` (slice H4; design §9; G8 S8.1, S8.3, S8.5; log D198, D202, D211) and
+`deploy/smoke.sh` (slice 16b; G9 S9.1-S9.3, G6 S6.3 public side; log D179-D183): the owner's half
+of a deploy. Stub `gh`, `docker`, `ssh`, `curl` and `nc` first on `PATH` log their argv one field a
+tab; nothing reaches a network, a registry, Render or a key. `curl` answers each smoke URL with a
+canned response (status line, headers, body) and keeps what a `--config -` call reads on stdin."""
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,23 +13,33 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 DEPLOY, SMOKE = ROOT / "deploy" / "deploy.sh", ROOT / "deploy" / "smoke.sh"
-SERVER = ROOT / "deploy" / "server" / "dale-deploy.sh"
 BASH = shutil.which("bash") or "/bin/bash"
-DOMAIN, DESTINATION = "demo.example.com", "owner@dale-server"
+DOMAIN = "demo.example.com"
 DIGEST, OTHER = "sha256:" + "a" * 64, "sha256:" + "b" * 64
-FIRST = "first deploy: the demo stays paused (initial) until the owner resumes it by hand"
-LOG = '(printf %s "$(basename "$0")"; printf "\\t%s" "$@"; echo) >> "$STUB_LOG"\n'
+IMAGE = f"ghcr.io/leannunez/dale@{DIGEST}"
+ENCODED = "ghcr.io%2Fleannunez%2Fdale%40sha256%3A" + "a" * 64
+KEY = "S3cretK3y_value-1"
+HOOK = f"https://api.render.com/deploy/srv-d1example0000000000?key={KEY}"
+LOG = (
+    '(printf %s "$(basename "$0")"; printf "\\t%s" "$@"; echo) >> "$STUB_LOG"\n'
+    '[ -z "${DALE_RENDER_DEPLOY_HOOK+x}${hook+x}" ] || basename "$0" >> "$STUB_LOG.leak"\n'
+)
 STUBS = {
     "gh": f'#!/bin/sh\n{LOG}printf "%s\\n" "$STUB_BODY"\nexit "${{STUB_GH_EXIT:-0}}"\n',
-    "ssh": f"""#!/bin/sh
+    "ssh": f"#!/bin/sh\n{LOG}exit 255\n",
+    "docker": f"""#!/bin/sh
 {LOG}case "$*" in
+  pull*) exit "${{STUB_PULL_EXIT:-0}}" ;;
+  "image inspect"*) printf '%s\\n' "$STUB_REPO_DIGESTS" ;;
+  *" pause "*) echo "$STUB_PAUSE_SAID"; exit "${{STUB_PAUSE_EXIT:-0}}" ;;
+  *" alembic "*) exit "${{STUB_MIGRATE_EXIT:-0}}" ;;
   *" resume "*) echo "resume: done; running"; exit "${{STUB_RESUME_EXIT:-0}}" ;;
 esac
-printf '%s\\n' "$STUB_DEPLOY_SAID"
-exit "${{STUB_DEPLOY_EXIT:-0}}"
 """,
     "curl": f"""#!/bin/sh
 {LOG}case "$*" in
+  *--config*) cat >> "$STUB_LOG.config"; printf '%s' "${{STUB_HOOK_CODE-200}}"
+    exit "${{STUB_HOOK_EXIT:-0}}" ;;
   *http://*) printf '%s' "$STUB_HTTP" ;;
   */v1/conversations*) printf '%s' "$STUB_CREATE" ;;
   */health*) printf '%s' "$STUB_HEALTH" ;;
@@ -69,19 +81,27 @@ class Owner:
         for name, body in STUBS.items():
             (self.bin / name).write_text(body)
             (self.bin / name).chmod(0o755)
+        self.env_file = tmp_path / "owner.env"  # outside the repository, mode 600
+        self.env_file.write_text("DALE_OWNER_DATABASE_URL=x\nDALE_APP_DATABASE_URL=y\n")
+        self.env_file.chmod(0o600)
         self.env = {
             "PATH": f"{self.bin}:/usr/bin:/bin",
             "STUB_LOG": str(self.log),
-            "STUB_BODY": f"Image: ghcr.io/leannunez/dale@{DIGEST}",
-            "STUB_DEPLOY_SAID": f"pause: done; paused (deploy) since now\ndeployed v0.3 ({DIGEST})",
-            "DALE_DEPLOY_SSH": DESTINATION,
+            "STUB_BODY": f"Image: {IMAGE}",
+            "STUB_REPO_DIGESTS": IMAGE,
+            "STUB_PAUSE_SAID": "pause: done; paused (deploy) since now",
             "DALE_DOMAIN": DOMAIN,
+            "DALE_RENDER_DEPLOY_HOOK": HOOK,
+            "DALE_OWNER_ENV_FILE": str(self.env_file),
             **ANSWERS,
         }
 
     def run(self, script: Path, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+        return self.bash([str(script), *args], env)
+
+    def bash(self, argv: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [BASH, str(script), *args],
+            [BASH, *argv],
             env={**self.env, **env},
             capture_output=True,
             text=True,
@@ -91,6 +111,10 @@ class Owner:
 
     def deploy(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
         return self.run(DEPLOY, *args, **env)
+
+    def config(self) -> str:  # what curl read on stdin
+        read = self.log.with_name(self.log.name + ".config")
+        return read.read_text() if read.exists() else ""
 
     def smoke(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
         return self.run(SMOKE, *args, **env)
@@ -106,46 +130,112 @@ def owner(tmp_path: Path) -> Owner:
     return Owner(tmp_path)
 
 
-def remote(*words: str) -> list[str]:
-    return ["ssh", "--", DESTINATION, "sudo", "/opt/dale/dale-deploy", *words]
+# H4.1: the owner's deploy script on Render (log D198, D202, D211).
 
 
-# 16b.1: the owner's deploy script.
+def docker_run(*command: str, env_file: str) -> list[str]:
+    return ["docker", "run", "--rm", "--pull", "never", "--env-file", env_file, IMAGE, *command]
+
+
+def pause(env_file: str) -> list[str]:
+    return docker_run("python", "-m", "dale.apps.demo", "pause", "--reason", "deploy",
+                      env_file=env_file)  # fmt: skip
+
+
+def migrate(env_file: str) -> list[str]:
+    return docker_run("alembic", "upgrade", "head", env_file=env_file)
+
+
+def resume(env_file: str) -> list[str]:
+    return docker_run("python", "-m", "dale.apps.demo", "resume", "--if-reason", "deploy",
+                      env_file=env_file)  # fmt: skip
+
+
+PULLS = [
+    ["docker", "pull", "--quiet", IMAGE],
+    ["docker", "pull", "--quiet", "ghcr.io/leannunez/dale:v0.3"],
+    ["docker", "image", "inspect", "--format", "{{range .RepoDigests}}{{println .}}{{end}}",
+     "ghcr.io/leannunez/dale:v0.3"],
+]  # fmt: skip
 
 
 @pytest.mark.parametrize(
     "args",
     [["v0.3;rm -rf /"], ["v0.3\n"], ["$(id)"], ["xv0.3"], ["v0.3x"], ["0.3"], ["v0"],
-     ["v0.3.1.2"], ["-v0.3"], [""], [], ["v0.3", "v0.4"]],
+     ["v0.3.1.2"], ["-v0.3"], [""], [], ["v0.3", "v0.4"], ["--first"], ["v0.3", "--first"],
+     ["--first", "--first", "v0.3"], ["--frist", "v0.3"], ["finish", "v0.3"]],
 )  # fmt: skip
-def test_a_bad_version_is_refused_before_gh_or_ssh(owner: Owner, args: list[str]) -> None:
+def test_a_bad_version_is_refused_before_gh_or_docker(owner: Owner, args: list[str]) -> None:
     done = owner.deploy(*args)
     assert done.returncode == 2 and owner.calls() == []
     assert "rm -rf" not in done.stderr and "$(id)" not in done.stderr
 
 
-@pytest.mark.parametrize(
-    "destination",
-    ["", "-oProxyCommand=id", "owner@-oProxyCommand=id", "owner@host;id", "owner@host id",
-     "owner@@host", "@host", "owner@", "owner@host\n", "owner@host:22", "Owner@host",
-     "owner@host/x", "owner@.host", "owner@host$(id)"],
-)  # fmt: skip
-def test_a_bad_ssh_destination_is_refused_before_gh_or_ssh(owner: Owner, destination: str) -> None:
-    done = owner.deploy("v0.3", DALE_DEPLOY_SSH=destination)
-    assert done.returncode == 2 and owner.calls() == []
-
-
-@pytest.mark.parametrize("destination", ["dale", "owner@dale-server", "deploy_1@203.0.113.7"])
-def test_a_user_at_host_or_a_host_alias_is_the_destination(owner: Owner, destination: str) -> None:
-    done = owner.deploy("v0.3", DALE_DEPLOY_SSH=destination)
-    assert done.returncode == 0, done.stderr
-    assert [c[2] for c in owner.calls("ssh")] == [destination, destination]
-
-
 @pytest.mark.parametrize("domain", ["", "Demo.example.com", "demo", "-x.example.com", "a b.com"])
-def test_a_bad_domain_is_refused_before_gh_or_ssh(owner: Owner, domain: str) -> None:
-    done = owner.deploy("v0.3", DALE_DOMAIN=domain)
+@pytest.mark.parametrize("first", [[], ["--first"]])
+def test_a_bad_domain_is_refused_before_gh_or_docker(
+    owner: Owner, domain: str, first: list[str]
+) -> None:  # with --first, an empty domain is refused when a hook is set
+    done = owner.deploy(*first, "v0.3", DALE_DOMAIN=domain)
     assert done.returncode == 2 and owner.calls() == []
+
+
+@pytest.mark.parametrize(
+    "hook",
+    ["", "http://api.render.com/deploy/srv-abc?key=k", "https://api.render.com/deploy/abc?key=k",
+     "https://api.render.com.evil.example/deploy/srv-abc?key=k", "https://api.render.com/deploy/srv-abc",
+     "https://evil.example/?u=https://api.render.com/deploy/srv-abc?key=k",
+     "https://api.render.com/deploy/srv-abc?key=", "https://api.render.com/deploy/srv-abc?key=k&x=1",
+     "https://api.render.com/deploy/srv-abc?key=k\n", 'https://api.render.com/deploy/srv-abc?key=k"',
+     "https://api.render.com/deploy/srv-ABC?key=k", "https://api.render.com/deploy/srv-abc?key=k x",
+     "https://api.render.com:8443/deploy/srv-abc?key=k", " " + HOOK],
+)  # fmt: skip
+def test_a_bad_deploy_hook_is_refused_before_gh_or_docker(owner: Owner, hook: str) -> None:
+    done = owner.deploy("v0.3", DALE_RENDER_DEPLOY_HOOK=hook)
+    assert done.returncode == 2 and owner.calls() == []
+    assert "DALE_RENDER_DEPLOY_HOOK" in done.stderr and "key=" not in done.stdout + done.stderr
+
+
+def test_a_first_deploy_needs_both_or_neither_of_the_hook_and_the_domain(owner: Owner) -> None:
+    assert owner.deploy("--first", "v0.3", DALE_DOMAIN="").returncode == 2
+    assert owner.calls() == []
+    assert (
+        owner.deploy("--first", "v0.3", DALE_DOMAIN="", DALE_RENDER_DEPLOY_HOOK="").returncode == 0
+    )
+
+
+def bad_env_files(tmp_path: Path) -> list[str]:
+    directory, link = tmp_path / "dir", tmp_path / "link.env"
+    directory.mkdir(mode=0o700)
+    link.symlink_to(tmp_path / "owner.env")
+    shared = []
+    for mode in (0o640, 0o604, 0o601):
+        path = tmp_path / f"mode{mode:o}.env"
+        path.write_text("X=1\n")
+        path.chmod(mode)
+        shared.append(str(path))
+    relative = os.path.relpath(tmp_path / "owner.env")  # from the working directory: it exists
+    return ["", relative, "./owner.env", str(tmp_path / "missing.env"), str(directory),
+            str(link), f"{tmp_path}/owner.env\n", *shared]  # fmt: skip
+
+
+@pytest.mark.parametrize("index", range(10))
+def test_a_bad_owner_env_file_is_refused_before_gh_or_docker(
+    owner: Owner, tmp_path: Path, index: int
+) -> None:  # unset, relative, missing, a directory, a link, readable or runnable by others
+    done = owner.deploy("v0.3", DALE_OWNER_ENV_FILE=bad_env_files(tmp_path)[index])
+    assert done.returncode == 2 and owner.calls() == []
+    assert "DALE_OWNER_ENV_FILE" in done.stderr
+
+
+def test_an_owner_env_file_inside_the_repository_is_refused(owner: Owner, tmp_path: Path) -> None:
+    (tmp_path / "repo" / "deploy").mkdir(parents=True)  # a copy of the script in its own tree
+    script = Path(shutil.copy(DEPLOY, tmp_path / "repo" / "deploy" / "deploy.sh"))
+    inside = Path(shutil.copy(owner.env_file, tmp_path / "repo" / "deploy" / "owner.env"))
+    inside.chmod(0o600)
+    assert owner.run(script, "v0.3", DALE_OWNER_ENV_FILE=str(inside)).returncode == 2
+    assert owner.calls() == []
+    assert owner.run(script, "v0.3").returncode == 0  # the same copy, the file outside its tree
 
 
 def test_the_digest_is_read_from_the_release_of_that_version(owner: Owner) -> None:
@@ -162,71 +252,116 @@ def test_the_digest_is_read_from_the_release_of_that_version(owner: Owner) -> No
      f"{DIGEST}\nsha256:", f"x@{DIGEST}0", f"x@{DIGEST[:-1]}", "sha256:" + "A" * 64],
 )  # fmt: skip
 def test_a_release_body_without_exactly_one_digest_is_refused(owner: Owner, body: str) -> None:
-    done = owner.deploy("v0.3", STUB_BODY=body)
-    assert done.returncode == 1 and owner.calls("ssh") == [] and "sha256" in done.stderr
+    done = owner.deploy("v0.3", STUB_BODY=body)  # log D182
+    assert done.returncode == 1 and owner.calls("docker") == [] and "sha256" in done.stderr
 
 
 def test_an_unreadable_release_deploys_nothing(owner: Owner) -> None:
     done = owner.deploy("v0.3", STUB_GH_EXIT="1")
-    assert done.returncode == 1 and owner.calls("ssh") == []
+    assert done.returncode == 1 and owner.calls("docker") == []
 
 
-def test_the_remote_commands_are_the_server_script_with_the_version_and_digest(
-    owner: Owner,
-) -> None:  # S8.1: a server path after `--`, never a repository file or an ssh option
+def test_a_deploy_pulls_checks_pauses_migrates_and_posts_the_hook_once(owner: Owner) -> None:
     done = owner.deploy("v0.3")
     assert done.returncode == 0, done.stderr
-    assert owner.calls("ssh") == [remote("v0.3", DIGEST), remote("resume", "v0.3", DIGEST)]
-    assert "deployed v0.3" in done.stdout + done.stderr
+    env_file = str(owner.env_file)
+    assert owner.calls("docker") == [*PULLS, pause(env_file), migrate(env_file)]
+    assert [c[0] for c in owner.calls()] == ["gh", "docker", "docker", "docker", "docker",
+                                             "docker", "curl"]  # fmt: skip
+    assert "finish" in done.stdout and "pause: done" in done.stdout
 
 
-def test_the_resume_runs_once_after_the_whole_smoke(owner: Owner) -> None:
-    owner.deploy("v0.3")
-    programs = [c[0] for c in owner.calls()]
-    assert programs == ["gh", "ssh", "curl", "curl", "curl", "curl", "nc", "nc", "nc", "ssh"]
+def test_the_hook_url_reaches_curl_on_stdin_only_with_the_encoded_digest(owner: Owner) -> None:
+    done = owner.deploy("v0.3")
+    [curl] = owner.calls("curl")
+    assert curl[1] == "-q" and curl[curl.index("--config") + 1] == "-"
+    assert curl[curl.index("-X") + 1] == "POST" and "--noproxy" in curl
+    assert not [field for field in curl if "render.com" in field or KEY in field]
+    assert owner.config().splitlines() == [f'url = "{HOOK}&imgURL={ENCODED}"']
+    assert KEY not in done.stdout + done.stderr
 
 
-def test_a_first_deploy_is_not_resumed(owner: Owner) -> None:
-    done = owner.deploy("v0.3", STUB_DEPLOY_SAID=f"deployed v0.3 ({DIGEST})\n{FIRST}")
+@pytest.mark.parametrize("shellopts", [None, "allexport", "allexport:xtrace"])
+def test_the_hook_reaches_no_other_program_and_no_trace(
+    owner: Owner, shellopts: str | None
+) -> None:
+    env = {} if shellopts is None else {"SHELLOPTS": shellopts}  # an exported allexport too
+    done = owner.bash(["-x", str(DEPLOY), "v0.3"], env)  # bash -x: the script turns tracing off
     assert done.returncode == 0, done.stderr
-    assert owner.calls("ssh") == [remote("v0.3", DIGEST)] and len(owner.calls("nc")) == 3
-    assert "paused (initial)" in done.stdout
-
-
-def test_the_first_deploy_line_is_the_one_the_server_script_prints() -> None:
-    assert f'echo "{FIRST}"' in SERVER.read_text()
-
-
-def test_a_resume_handed_to_a_pending_reset_is_a_success_tried_once(owner: Owner) -> None:
-    done = owner.deploy("v0.3", STUB_RESUME_EXIT="5")  # log D172, D177
-    assert done.returncode == 0 and len(owner.calls("ssh")) == 2
-    assert "reset" in done.stdout
-
-
-@pytest.mark.parametrize("status", ["1", "3", "255"])
-def test_a_failed_resume_exits_1_without_a_retry(owner: Owner, status: str) -> None:
-    done = owner.deploy("v0.3", STUB_RESUME_EXIT=status)
-    assert done.returncode == 1 and len(owner.calls("ssh")) == 2
-    assert "resume --if-reason deploy" in done.stderr and "runbook" in done.stderr
-    assert ("another pause holds; nothing resumed" in done.stderr) == (status == "3")
+    assert KEY not in done.stdout + done.stderr
+    assert not owner.log.with_name(owner.log.name + ".leak").exists()  # no child's environment
 
 
 @pytest.mark.parametrize(
-    "failing", [{"STUB_OPEN_PORT": "5432"}, {"STUB_HEALTH": ""}, {"STUB_NC_DEAD": "1"}]
-)
-def test_a_failing_smoke_resumes_nothing_and_names_the_rollback(
-    owner: Owner, failing: dict[str, str]
-) -> None:  # S8.2, report side: the restart of `previous` is the runbook's (log D109)
+    "digests", ["", f"ghcr.io/leannunez/dale@{OTHER}", f"ghcr.io/leannunez/dale@{DIGEST}0",
+                f"other.io/leannunez/dale@{DIGEST}", "ghcr.io/leannunez/dale:v0.3"],
+)  # fmt: skip
+def test_a_version_tag_not_naming_the_digest_pauses_nothing(owner: Owner, digests: str) -> None:
+    done = owner.deploy("v0.3", STUB_REPO_DIGESTS=digests)  # S8.5
+    assert done.returncode == 1 and owner.calls("docker") == PULLS and owner.calls("curl") == []
+    assert "S8.5" in done.stderr
+
+
+@pytest.mark.parametrize("failing", [{"STUB_PULL_EXIT": "1"}, {"STUB_PAUSE_EXIT": "1"}])
+def test_a_failed_pull_or_pause_migrates_nothing(owner: Owner, failing: dict[str, str]) -> None:
     done = owner.deploy("v0.3", **failing)
-    assert done.returncode == 1 and owner.calls("ssh") == [remote("v0.3", DIGEST)]
-    assert "paused (deploy)" in done.stderr
-    assert "runbook" in done.stderr and "previous" in done.stderr
+    assert done.returncode == 1 and owner.calls("curl") == []
+    assert migrate(str(owner.env_file)) not in owner.calls("docker")
 
 
-@pytest.mark.parametrize("status", ["1", "2", "255"])
-def test_a_failed_server_deploy_runs_no_smoke_and_no_resume(owner: Owner, status: str) -> None:
-    done = owner.deploy("v0.3", STUB_DEPLOY_EXIT=status)
-    assert done.returncode == 1 and [c[0] for c in owner.calls()] == ["gh", "ssh"]
+@pytest.mark.parametrize("status", ["0", "5", "1"])
+def test_a_failed_migration_resumes_its_pause_and_posts_no_hook(owner: Owner, status: str) -> None:
+    done = owner.deploy("v0.3", STUB_MIGRATE_EXIT="1", STUB_RESUME_EXIT=status)  # S8.3
+    env_file = str(owner.env_file)
+    assert done.returncode == 1 and owner.calls("curl") == []
+    assert owner.calls("docker") == [*PULLS, pause(env_file), migrate(env_file), resume(env_file)]
+    assert "keeps serving" in done.stderr
+    assert ("by hand" in done.stderr) == (status == "1")
+
+
+def test_a_failed_migration_keeps_a_pause_this_run_did_not_take(owner: Owner) -> None:
+    said = "pause: no change; paused (deploy) since then"  # a failed smoke's pause (log D174)
+    done = owner.deploy("v0.3", STUB_MIGRATE_EXIT="1", STUB_PAUSE_SAID=said)
+    assert done.returncode == 1 and resume(str(owner.env_file)) not in owner.calls("docker")
+
+
+def test_a_first_deploy_skips_the_pause_and_starts_with_the_hook(owner: Owner) -> None:
+    done = owner.deploy("--first", "v0.3")
+    assert done.returncode == 0, done.stderr
+    assert owner.calls("docker") == [*PULLS, migrate(str(owner.env_file))]
+    assert len(owner.calls("curl")) == 1 and "finish --first" in done.stdout
+
+
+def test_a_first_deploy_without_a_hook_prints_the_image_after_the_migration(owner: Owner) -> None:
+    done = owner.deploy("--first", "v0.3", DALE_RENDER_DEPLOY_HOOK="", DALE_DOMAIN="")
+    assert done.returncode == 0, done.stderr
+    assert [c[0] for c in owner.calls()] == ["gh", "docker", "docker", "docker", "docker"]
+    assert owner.calls("docker")[-1] == migrate(str(owner.env_file))
+    assert IMAGE in done.stdout.splitlines()
+
+
+def test_a_failed_first_migration_resumes_nothing(owner: Owner) -> None:
+    done = owner.deploy("--first", "v0.3", STUB_MIGRATE_EXIT="1")
+    assert done.returncode == 1 and owner.calls("docker") == [*PULLS, migrate(str(owner.env_file))]
+    assert owner.calls("curl") == []
+
+
+@pytest.mark.parametrize(
+    "failing", [{"STUB_HOOK_EXIT": "7"}, {"STUB_HOOK_CODE": "404"}, {"STUB_HOOK_CODE": "500"},
+                {"STUB_HOOK_CODE": ""}],
+)  # fmt: skip
+def test_a_failed_hook_exits_1_resumes_nothing_and_never_shows_the_hook(
+    owner: Owner, failing: dict[str, str]
+) -> None:  # Render may have started it: the owner looks at the dashboard first
+    done = owner.deploy("v0.3", **failing)
+    assert done.returncode == 1 and len(owner.calls("curl")) == 1
+    assert resume(str(owner.env_file)) not in owner.calls("docker")
+    assert KEY not in done.stdout + done.stderr and "dashboard" in done.stderr
+
+
+def test_the_ssh_path_is_gone(owner: Owner) -> None:
+    assert owner.deploy("v0.3").returncode == 0 and owner.calls("ssh") == []
+    assert "dale-deploy" not in DEPLOY.read_text() and "ssh" not in DEPLOY.read_text()
 
 
 # 16b.2: the smoke check.
