@@ -1,4 +1,4 @@
-"""`deploy/deploy.sh` (slice H4; design §9; G8 S8.1, S8.3, S8.5; log D198, D202, D211) and
+"""`deploy/deploy.sh` (slices H4 and H4b; design §9; G8 S8.1, S8.3, S8.5; log D198, D202, D211) and
 `deploy/smoke.sh` (slice 16b; G9 S9.1-S9.3, G6 S6.3 public side; log D179-D183): the owner's half
 of a deploy. Stub `gh`, `docker`, `ssh`, `curl` and `nc` first on `PATH` log their argv one field a
 tab; nothing reaches a network, a registry, Render or a key. `curl` answers each smoke URL with a
@@ -163,7 +163,9 @@ PULLS = [
     "args",
     [["v0.3;rm -rf /"], ["v0.3\n"], ["$(id)"], ["xv0.3"], ["v0.3x"], ["0.3"], ["v0"],
      ["v0.3.1.2"], ["-v0.3"], [""], [], ["v0.3", "v0.4"], ["--first"], ["v0.3", "--first"],
-     ["--first", "--first", "v0.3"], ["--frist", "v0.3"], ["finish", "v0.3"]],
+     ["--first", "--first", "v0.3"], ["--frist", "v0.3"], ["finish"], ["finish", "--first"],
+     ["finish", "finish", "v0.3"], ["--first", "finish", "v0.3"], ["finish", "v0.3", "--first"],
+     ["finish", "--first", "--first", "v0.3"], ["Finish", "v0.3"], ["finish", "v0.3;id"]],
 )  # fmt: skip
 def test_a_bad_version_is_refused_before_gh_or_docker(owner: Owner, args: list[str]) -> None:
     done = owner.deploy(*args)
@@ -281,11 +283,11 @@ def test_the_hook_url_reaches_curl_on_stdin_only_with_the_encoded_digest(owner: 
     assert KEY not in done.stdout + done.stderr
 
 
-@pytest.mark.parametrize("shellopts", [None, "allexport", "allexport:xtrace"])
-def test_the_hook_reaches_no_other_program_and_no_trace(
-    owner: Owner, shellopts: str | None
-) -> None:
-    env = {} if shellopts is None else {"SHELLOPTS": shellopts}  # an exported allexport too
+@pytest.mark.parametrize(
+    "env",
+    [{}, {"SHELLOPTS": "allexport"}, {"SHELLOPTS": "allexport:xtrace"}, {"hook": "inherited"}],
+)  # an exported allexport, or an exported `hook` the script's own variable would keep
+def test_the_hook_reaches_no_other_program_and_no_trace(owner: Owner, env: dict[str, str]) -> None:
     done = owner.bash(["-x", str(DEPLOY), "v0.3"], env)  # bash -x: the script turns tracing off
     assert done.returncode == 0, done.stderr
     assert KEY not in done.stdout + done.stderr
@@ -362,6 +364,120 @@ def test_a_failed_hook_exits_1_resumes_nothing_and_never_shows_the_hook(
 def test_the_ssh_path_is_gone(owner: Owner) -> None:
     assert owner.deploy("v0.3").returncode == 0 and owner.calls("ssh") == []
     assert "dale-deploy" not in DEPLOY.read_text() and "ssh" not in DEPLOY.read_text()
+
+
+# H4b.1: `finish`, the smoke and the resume once Render shows the deploy live (log D211, D222).
+
+SMOKE_CALLS = ["curl", "curl", "curl", "curl", "nc", "nc", "nc"]
+FAILING_SMOKES = [{"STUB_OPEN_PORT": "5432"}, {"STUB_HEALTH": ""}, {"STUB_NC_DEAD": "1"},
+                  {"STUB_CREATE": answer("HTTP/2 201", HSTS, body="{}")}]  # fmt: skip
+
+
+def finish(owner: Owner, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+    return owner.deploy("finish", *args, **env)
+
+
+def test_finish_reads_the_digest_checks_the_image_smokes_then_resumes_once(owner: Owner) -> None:
+    done = finish(owner, "v0.3")
+    assert done.returncode == 0, done.stderr
+    assert [c[0] for c in owner.calls()] == ["gh", "docker", "docker", "docker", *SMOKE_CALLS,
+                                             "docker"]  # fmt: skip
+    assert owner.calls("docker") == [*PULLS, resume(str(owner.env_file))]  # the image by digest
+    assert [c[-1] for c in owner.calls("nc")] == ["443", "8000", "5432"]
+    assert owner.calls("curl")[0][-1] == f"https://{DOMAIN}/health"
+    assert "open" in done.stdout and owner.config() == ""  # no hook is POSTed
+
+
+@pytest.mark.parametrize("failing", FAILING_SMOKES)
+def test_a_failing_smoke_resumes_nothing_and_prints_the_rollback(
+    owner: Owner, failing: dict[str, str]
+) -> None:  # S8.2, report side: the restart of the previous version is the runbook's (D109)
+    done = finish(owner, "v0.3", **failing)
+    assert done.returncode == 1 and owner.calls("docker") == PULLS
+    assert "nothing was resumed" in done.stderr and "paused (deploy)" in done.stderr
+    assert "gh release view <previous version> --repo leanNunez/dale" in done.stderr
+    assert '"$DALE_RENDER_DEPLOY_HOOK"' in done.stderr and "--config -" in done.stderr
+    assert "imgURL=%s" in done.stderr
+    assert "deploy/deploy.sh finish <previous version>" in done.stderr
+    assert KEY not in done.stdout + done.stderr and "key=" not in done.stdout + done.stderr
+
+
+def test_a_resume_handed_to_a_pending_reset_is_a_success_tried_once(owner: Owner) -> None:
+    done = finish(owner, "v0.3", STUB_RESUME_EXIT="5")  # log D172
+    assert done.returncode == 0 and owner.calls("docker")[3:] == [resume(str(owner.env_file))]
+    assert "reset" in done.stdout
+
+
+@pytest.mark.parametrize("status", ["1", "3", "125"])
+def test_a_failed_resume_exits_1_without_a_retry(owner: Owner, status: str) -> None:
+    done = finish(owner, "v0.3", STUB_RESUME_EXIT=status)  # a retry after a handback exits 3
+    assert done.returncode == 1 and owner.calls("docker")[3:] == [resume(str(owner.env_file))]
+    assert "do not retry" in done.stderr and "resume --if-reason deploy" in done.stderr
+    assert ("another pause holds; nothing resumed" in done.stderr) == (status == "3")
+
+
+def test_finish_first_smokes_and_resumes_nothing(owner: Owner) -> None:
+    done = finish(owner, "--first", "v0.3")  # S8.1: a first deploy stays paused (initial)
+    assert done.returncode == 0, done.stderr
+    assert [c[0] for c in owner.calls()] == SMOKE_CALLS  # no gh, no docker
+    assert "paused (initial)" in done.stdout
+
+
+@pytest.mark.parametrize("failing", FAILING_SMOKES[:2])
+def test_a_failing_first_smoke_resumes_nothing(owner: Owner, failing: dict[str, str]) -> None:
+    done = finish(owner, "--first", "v0.3", **failing)
+    assert done.returncode == 1 and owner.calls("docker") == owner.calls("gh") == []
+    assert "paused (initial)" in done.stderr and "previous version" in done.stderr
+
+
+@pytest.mark.parametrize("first", [[], ["--first"]])
+@pytest.mark.parametrize("domain", ["", "Demo.example.com", "demo", "a b.com"])
+def test_finish_needs_a_good_domain_before_gh_or_docker(
+    owner: Owner, first: list[str], domain: str
+) -> None:  # with or without a hook: the smoke reads the domain
+    for hook in (HOOK, ""):
+        done = finish(owner, *first, "v0.3", DALE_DOMAIN=domain, DALE_RENDER_DEPLOY_HOOK=hook)
+        assert done.returncode == 2 and owner.calls() == []
+
+
+@pytest.mark.parametrize("first", [[], ["--first"]])
+def test_finish_needs_a_good_owner_env_file_before_gh_or_docker(
+    owner: Owner, tmp_path: Path, first: list[str]
+) -> None:
+    for path in bad_env_files(tmp_path)[:5]:
+        done = finish(owner, *first, "v0.3", DALE_OWNER_ENV_FILE=path)
+        assert done.returncode == 2 and owner.calls() == [] and "DALE_OWNER_ENV_FILE" in done.stderr
+
+
+@pytest.mark.parametrize("hook", ["", "https://evil.example/?key=" + KEY, HOOK])
+def test_finish_never_reads_or_shows_the_hook(owner: Owner, hook: str) -> None:
+    done = finish(owner, "v0.3", DALE_RENDER_DEPLOY_HOOK=hook)  # unset, malformed or valid
+    assert done.returncode == 0, done.stderr
+    assert KEY not in done.stdout + done.stderr and owner.config() == ""
+
+
+@pytest.mark.parametrize("shellopts", [None, "allexport:xtrace"])
+def test_finish_hands_the_hook_to_no_program_and_no_trace(
+    owner: Owner, shellopts: str | None
+) -> None:
+    env = {} if shellopts is None else {"SHELLOPTS": shellopts}
+    done = owner.bash(["-x", str(DEPLOY), "finish", "v0.3"], env)
+    assert done.returncode == 0, done.stderr
+    assert KEY not in done.stdout + done.stderr
+    assert not owner.log.with_name(owner.log.name + ".leak").exists()
+
+
+@pytest.mark.parametrize(
+    "failing",
+    [{"STUB_GH_EXIT": "1"}, {"STUB_BODY": f"{DIGEST}\n{OTHER}"}, {"STUB_PULL_EXIT": "1"},
+     {"STUB_REPO_DIGESTS": f"ghcr.io/leannunez/dale@{OTHER}"}],
+)  # fmt: skip
+def test_finish_on_an_unchecked_image_smokes_and_resumes_nothing(
+    owner: Owner, failing: dict[str, str]
+) -> None:  # the resume runs only in the released image, pinned by digest (D182, S8.5)
+    done = finish(owner, "v0.3", **failing)
+    assert done.returncode == 1 and owner.calls("curl") == owner.calls("nc") == []
+    assert resume(str(owner.env_file)) not in owner.calls("docker")
 
 
 # 16b.2: the smoke check.
