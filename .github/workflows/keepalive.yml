@@ -1,0 +1,54 @@
+# The demo's keep-alive and dead-man alert (demo-operations O6 S6.4, log D208). Every 6 hours it
+# reads GET <demo>/health and passes only on a 200 with the JSON envelope, retrying up to 120 s
+# for a cold start and Render's wake. The wake keeps the database in use, so a free Supabase
+# project never idles 7 days; a failed run is the alert (GitHub emails the owner). The job runs
+# only once the repository variable DALE_DEMO_URL is set. No credential, no third-party action,
+# no files from the repository, no visitor, no model call: one GET. The URL reaches the shell
+# only through `env:`, and the script refuses anything but https://<host>.
+name: Keep-alive
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  keepalive:
+    if: vars.DALE_DEMO_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      DALE_DEMO_URL: ${{ vars.DALE_DEMO_URL }}
+    steps:
+      - name: Read /health until the demo answers
+        run: |
+          label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+          if [[ ! "$DALE_DEMO_URL" =~ ^https://(${label}\.)+[a-z]{2,63}$ ]]; then
+            echo "::error::DALE_DEMO_URL must be https://<host> with no path, port or query"
+            exit 1
+          fi
+          wait="${DALE_KEEPALIVE_WAIT:-120}"
+          pause="${DALE_KEEPALIVE_PAUSE:-10}"
+          [[ "$wait" =~ ^[0-9]+$ && "$pause" =~ ^[0-9]+(\.[0-9]+)?$ ]] || exit 1
+          envelope='type == "object" and .error == null and (.events | type) == "array" and (.seq | type) == "number"'
+          deadline=$((SECONDS + wait))
+          while :; do
+            out="$(curl -q -sS --noproxy '*' --proto =https --max-redirs 0 --max-time 10 \
+              -w $'\n%{http_code}' "$DALE_DEMO_URL/health" 2> /dev/null)" || out=""
+            code="${out##*$'\n'}"
+            if [ "$code" = 200 ] && jq -e "$envelope" <<< "${out%$'\n'*}" > /dev/null 2>&1; then
+              echo "the demo answers /health"
+              exit 0
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::the demo gave no /health answer with the envelope within ${wait} s"
+              exit 1
+            fi
+            sleep "$pause"
+          done
