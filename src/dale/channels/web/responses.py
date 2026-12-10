@@ -4,9 +4,10 @@ form, the empty success envelope and the security headers.
 The guard, the session layer, the routes, the request log and the app all answer through these,
 so a rejection from any of them has the same shape and the same headers. `secured` wraps a send
 so that every response, the application's included, carries the CSP, `nosniff` and `no-referrer`
-headers, and API paths also carry `Cache-Control: no-store`. `reject` sends one error envelope
-straight to the server, closing the connection, for a layer that stops a request before the
-application runs.
+headers, and API paths also carry `Cache-Control: no-store`; in demo mode every response also
+carries HSTS (log D197, D199), which Caddy sent before the host moved behind Render's proxy.
+`reject` sends one error envelope straight to the server, closing the connection, for a layer
+that stops a request before the application runs.
 """
 
 from collections.abc import Mapping
@@ -32,6 +33,7 @@ SECURITY_HEADERS: Final = {
     "x-content-type-options": "nosniff",
     "referrer-policy": "no-referrer",
 }
+HSTS: Final = "max-age=31536000"  # no `includeSubDomains`: `onrender.com` is shared (log D197)
 
 
 def error_envelope(code: WebErrorCode | ErrorCode) -> ResponseEnvelope:
@@ -66,9 +68,10 @@ def is_api(path: str) -> bool:
     return path in ("/v1", "/health") or path.startswith(("/v1/", "/health/"))
 
 
-def secured(scope: Scope, send: Send) -> Send:
-    """`send` with the security headers added to the response start of this request; the API
-    check reads the routed path (`route_path`), so a root path cannot hide an API response."""
+def secured(scope: Scope, send: Send, *, demo: bool = False) -> Send:
+    """`send` with the security headers added to the response start of this request, HSTS too
+    in demo mode; the API check reads the routed path (`route_path`), so a root path cannot
+    hide an API response."""
     path = route_path(scope)
 
     async def sending(message: Message) -> None:
@@ -78,6 +81,8 @@ def secured(scope: Scope, send: Send) -> Send:
                 headers[name] = value
             if is_api(path):
                 headers["cache-control"] = "no-store"
+            if demo:
+                headers["strict-transport-security"] = HSTS
         await send(message)
 
     return sending

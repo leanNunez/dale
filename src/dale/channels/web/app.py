@@ -141,10 +141,12 @@ def create_app(
     session_key: bytes | None = None,
     transcripts: TranscriptSink | None = None,
     contact: str = "",
+    ip_header: str | None = None,
 ) -> RequestGuard:
     """The guarded application. Demo mode (a notice) needs the session key, local mode takes
     none: demo mode adds the guard's client IP step (DD36) and the session layer (DD34).
-    `transcripts` is demo mode's sink and `contact` the privacy page's; local mode takes none."""
+    `transcripts` is demo mode's sink, `contact` the privacy page's and `ip_header` the one
+    header that holds the client IP (log D204); local mode takes none of them."""
     if (demo is None) != (session_key is None):
         raise ValueError("demo mode needs a session key, and local mode takes none")
     if demo is not None and not contact.strip():  # the settings refuse it too (13c.4)
@@ -154,4 +156,4 @@ def create_app(
     app: ASGIApp = build_api(ready, page, registry, demo, transcripts, contact)
     if session_key is not None:
         app = SessionLayer(app, session_key)
-    return RequestGuard(app, allow, demo=demo is not None)
+    return RequestGuard(app, allow, demo=demo is not None, ip_header=ip_header)

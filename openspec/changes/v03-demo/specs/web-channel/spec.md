@@ -8,6 +8,17 @@ Header note: the base spec's line "Out of scope here (v0.3): deploy, per-visitor
 
 ## MODIFIED Requirements
 
+### W1. Local binding and same-origin serving
+
+The host MUST serve the built page from the same origin as the API and MUST NOT enable CORS. In local mode the host MUST bind to `127.0.0.1` only. In demo mode the host MUST bind to `127.0.0.1` unless `DALE_WEB_BIND` names `0.0.0.0`, the only other accepted value, so that Render's proxy can reach it; any other value MUST stop the host (exit 2). In local mode `DALE_WEB_BIND` set to any value MUST stop the host (exit 2). Either message MUST name the variable and never its value. In both modes the server MUST NOT trust forwarded headers (W8 alone reads them) and MUST run one worker. In demo mode every response, a refusal or an error included, MUST carry `Strict-Transport-Security: max-age=31536000` with no `includeSubDomains`, since the parent domain `onrender.com` is shared; local mode MUST NOT send it (amended 2026-12-08, log D197, D199).
+(Previously: the host bound to `127.0.0.1` only in every mode, and Caddy sent HSTS.)
+
+- **S1.1 Loopback only** Given the host starts with default settings, then it listens on `127.0.0.1` and on no other interface.
+- **S1.2 Same origin** Given the built page, when it is requested from the host, then the API and the page share one origin and no CORS response header is sent on any route.
+- **S1.3 Demo bind** (added 2026-12-08, log D199) Given demo mode and `DALE_WEB_BIND=0.0.0.0`, then the host listens on every IPv4 interface with one worker and no trusted forwarded header; given demo mode with the variable unset, empty or `127.0.0.1`, it listens on `127.0.0.1` only.
+- **S1.4 Bind refused (negative)** (added 2026-12-08, log D199) Given local mode and `DALE_WEB_BIND` set to any value, `127.0.0.1` included, or demo mode and a value other than `127.0.0.1` and `0.0.0.0`, then the host exits 2 before it serves, and the message names the variable and not the value.
+- **S1.5 HSTS in demo mode** (added 2026-12-08, log D197, D199) Given demo mode, then every response, a page, an API answer, a guard refusal and an unexpected error, carries `Strict-Transport-Security: max-age=31536000` and no `includeSubDomains`; given local mode, no response carries it.
+
 ### W5. Contract versioning and drift
 
 Contract v1 MUST be additive-only: fields, event types and codes MAY be added, none MAY be removed or change meaning. Every v0.3 code (W11) and every v0.3 field MUST be an addition to v1, and the version MUST stay `1`. The host MUST report the contract version at `GET /v1/contract` and on every envelope. JSON Schema files and the TypeScript types generated from them MUST be committed, and CI MUST fail when regeneration produces a difference.
@@ -25,6 +36,7 @@ The host MUST reject any request whose `Host` is not in the allow-list, and any 
 
 In demo mode:
 - The client IP MUST be taken from the forwarded header only when the immediate peer is a loopback address, and then only from the value the trusted proxy appended, never from a value the client supplied. When the peer is not loopback, forwarded headers MUST be ignored. A request with no usable client IP MUST be rejected with the error envelope before any handler runs.
+- With `DALE_DEMO_CLIENT_IP_HEADER` set to `CF-Connecting-IP` or `True-Client-IP` (any case; any other value, an empty one included, MUST stop the host, exit 2; log D214), the client IP MUST instead be that header's value, and only when the header appears exactly once and its whole value parses as one address (no list, no port); otherwise the request MUST be rejected with the error envelope before any handler runs. In that mode the immediate peer and `X-Forwarded-For` MUST NOT be read. Unset, the rule above holds (amended 2026-12-08, log D204: behind Render the peer is Render's proxy, and Render appends to a caller's `X-Forwarded-For`; Cloudflare, in front of Render, sets the two named headers and overwrites a caller's value).
 - The client IP MUST be used only for limits (`demo-operations` O3) and MUST NOT be stored in clear.
 - The session cookie MUST be `HttpOnly`, `Secure`, `SameSite=Strict` and `Path=/`.
 - CSRF MUST stay closed by `SameSite=Strict` together with the `Host`, `Origin` and JSON-only (W9) checks. No `GET` route MAY change state.
@@ -42,6 +54,11 @@ In local mode, forwarded headers MUST be ignored and no cookie MUST be set, as i
 - **S8.8 Cookie attributes** Given demo mode, when the host issues a session cookie, then it carries `HttpOnly`, `Secure`, `SameSite=Strict` and `Path=/`.
 - **S8.9 Forwarded host ignored (negative)** Given `Host: evil.example` and a forwarded host header naming an allowed name, then the request is rejected under S8.2.
 - **S8.10 Local mode** Given local mode, then no response sets a cookie and a forwarded header does not change any decision.
+- **S8.11 Client IP header** (added 2026-12-08, log D204) Given demo mode with the client IP header `CF-Connecting-IP`, when a request carries `CF-Connecting-IP: 203.0.113.7` once, from a loopback or any other peer, then the client IP used for limits is `203.0.113.7`.
+- **S8.12 Client IP header absent (negative)** (added 2026-12-08, log D204) Given demo mode with the client IP header configured, when a request carries no such header, or only the other named header, or only `X-Forwarded-For`, then it is rejected before any handler runs, whatever the peer.
+- **S8.13 Client IP header malformed (negative)** (added 2026-12-08, log D204) Given demo mode with the client IP header configured, when the header appears twice, holds a comma-separated list, an address with a port, or an empty value, then the request is rejected before any handler runs.
+- **S8.14 Forged forwarded header ignored (negative)** (added 2026-12-08, log D204) Given demo mode with the client IP header configured, when a request carries `CF-Connecting-IP: 203.0.113.7` and `X-Forwarded-For: 198.51.100.9`, then the client IP is `203.0.113.7`.
+- **S8.15 Local mode reads no client IP header** (added 2026-12-08, log D204) Given local mode, then no client IP header is read and the host takes none: a `CF-Connecting-IP` or `True-Client-IP` header changes no decision.
 
 ### W11. One error envelope
 
@@ -120,4 +137,4 @@ None.
 
 ## Unchanged requirements
 
-W1, W2, W3, W4, W6, W7, W9, W10, W12, W15, W16 and W18 stay exactly (W13 is modified for demo mode, 2026-11-28, log D111) as in the base spec. In particular the app still binds only to `127.0.0.1` (W1), the resource surface gains no route (W2; the privacy page is static page content, not an API resource), and only the Dale button confirms (W6).
+W2, W3, W4, W6, W7, W9, W10, W12, W15, W16 and W18 stay exactly (W13 is modified for demo mode, 2026-11-28, log D111; W1 for demo mode, 2026-12-08, log D199) as in the base spec. In particular local mode still binds only to `127.0.0.1` (W1), the resource surface gains no route (W2; the privacy page is static page content, not an API resource), and only the Dale button confirms (W6).

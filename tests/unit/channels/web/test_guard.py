@@ -4,6 +4,7 @@ before any handler runs or any body is parsed, and every response carries the CS
 import asyncio
 from collections.abc import Iterator
 
+import httpx2 as httpx
 import pytest
 from starlette.testclient import TestClient
 from starlette.types import Message, Receive, Scope, Send
@@ -11,7 +12,7 @@ from starlette.types import Message, Receive, Scope, Send
 from dale.channels.web.contract import ResponseEnvelope
 from dale.channels.web.errors import WebErrorCode, message_for
 from dale.channels.web.guard import MAX_BODY, AllowList, RequestGuard
-from dale.channels.web.responses import CSP
+from dale.channels.web.responses import CSP, HSTS
 
 PORT = 8000
 LOOPBACK = f"http://127.0.0.1:{PORT}"
@@ -269,6 +270,40 @@ def test_every_response_has_a_csp_without_inline_script_or_external_origins(
     assert policy["script-src"] == ["'self'"] and policy["img-src"] == ["'self'", "data:"]
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["referrer-policy"] == "no-referrer"
+
+
+def sent_in(demo: bool, app: Recorder) -> list[httpx.Response]:
+    """A page, an API answer and each guard refusal, from a peer that is not the proxy (and one
+    from the proxy with no client IP, which demo mode refuses)."""
+    guard = RequestGuard(app, AllowList.loopback(PORT), demo=demo)
+    big = b" " * (MAX_BODY + 1)
+    with TestClient(guard, base_url=LOOPBACK, client=("192.0.2.10", 1)) as c:
+        responses = [
+            c.get("/"),
+            c.get("/v1/contract"),
+            c.get("/", headers={"host": "evil.example"}),
+        ]
+        responses.append(c.post("/v1/x", headers=JSON))
+        responses.append(c.post("/v1/x", headers={**SAME, "content-type": "text/plain"}))
+        responses.append(c.post("/v1/x", headers={**SAME, **JSON}, content=iter([big])))
+    with TestClient(guard, base_url=LOOPBACK, client=("127.0.0.1", 1)) as c:
+        responses.append(c.get("/v1/contract"))
+    return responses
+
+
+def test_every_demo_response_carries_hsts_without_subdomains(app: Recorder) -> None:
+    """W1 (log D197, D199): the app sends what Caddy sent, refusals included; the parent domain
+    `onrender.com` is shared, so no `includeSubDomains`."""
+    responses = sent_in(True, app)
+    assert [r.status_code for r in responses] == [200, 200, 400, 403, 415, 413, 422]
+    assert HSTS == "max-age=31536000"
+    assert {r.headers["strict-transport-security"] for r in responses} == {HSTS}
+
+
+def test_local_mode_sends_no_hsts(app: Recorder) -> None:
+    responses = sent_in(False, app)
+    assert [r.status_code for r in responses] == [200, 200, 400, 403, 415, 413, 200]
+    assert not [r for r in responses if "strict-transport-security" in r.headers]
 
 
 def test_only_api_paths_are_not_stored(client: TestClient) -> None:

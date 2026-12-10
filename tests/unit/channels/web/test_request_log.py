@@ -22,6 +22,7 @@ from dale.channels.web.demo import NOTICE, Visitor
 from dale.channels.web.guard import AllowList
 from dale.channels.web.registry import DemoRegistry
 from dale.channels.web.request_log import RequestLog
+from dale.channels.web.responses import HSTS
 from dale.channels.web.session import session_hash
 from tests.unit.channels.web.fakes import (
     ACCEPTED,
@@ -169,4 +170,5 @@ def test_a_layer_that_raises_before_the_response_starts_answers_500_and_logs_it(
     assert response.json()["error"]["code"] == "internal_error"
     assert response.headers["x-content-type-options"] == "nosniff"  # the guard's headers
     assert response.headers["cache-control"] == "no-store"
+    assert response.headers["strict-transport-security"] == HSTS  # a demo layer (log D199)
     assert "RuntimeError" in caplog.text and "zorzal" not in caplog.text

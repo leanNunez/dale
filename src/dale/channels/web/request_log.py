@@ -95,7 +95,7 @@ class RequestLog:
             fail_closed(log, "request ended", error, class_only=True)
             if not status[0]:
                 with suppress(Exception):  # the client may have gone
-                    await reject(WebErrorCode.INTERNAL_ERROR, secured(scope, sending))
+                    await reject(WebErrorCode.INTERNAL_ERROR, secured(scope, sending, demo=True))
         finally:
             _NOTES.reset(token)
         elapsed = round((self._monotonic() - started) * 1000)
