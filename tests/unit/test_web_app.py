@@ -59,15 +59,55 @@ def app_for(page: Path | None) -> ASGIApp:
 
 
 def test_the_bind_host_is_loopback_and_nothing_changes_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    """S1.1: no flag, no variable (ours or uvicorn's) moves the host off 127.0.0.1."""
+    """S1.1: no flag and no other variable (ours or uvicorn's) moves the host off 127.0.0.1;
+    only demo mode's `DALE_WEB_BIND` may (log D199)."""
     for name in ("DALE_WEB_HOST", "UVICORN_HOST", "HOST"):
         monkeypatch.setenv(name, "0.0.0.0")
     config = web.server_config(app_for(None), 8000)
     assert web.HOST == config.host == "127.0.0.1" and config.workers == 1
-    assert "host" not in inspect.signature(web.server_config).parameters
+    assert web.settings(REQUIRED).host == web.HOST
     with pytest.raises(SystemExit) as exited:
         web.main(["--host", "0.0.0.0"])
     assert exited.value.code == 2
+
+
+@pytest.mark.parametrize("value", ["0.0.0.0", "127.0.0.1", "", "s3cr3t"])
+def test_local_mode_refuses_a_bind_setting(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], value: str
+) -> None:
+    """W1 (log D199): set at all, even to loopback, the host exits 2 naming only the variable."""
+    for name, set_to in {**REQUIRED, "DALE_WEB_BIND": value}.items():
+        monkeypatch.setenv(name, set_to)
+    monkeypatch.delenv("DALE_WEB_MODE", raising=False)
+    assert web.main([]) == 2
+    assert capsys.readouterr().err == "DALE_WEB_BIND must not be set in local mode\n"
+
+
+@pytest.mark.parametrize(
+    ("value", "host"), [(None, "127.0.0.1"), ("", "127.0.0.1"), *[(h, h) for h in web.BINDS]]
+)
+def test_demo_mode_binds_loopback_by_default_or_every_interface(
+    value: str | None, host: str
+) -> None:
+    env = {**REQUIRED, "DALE_WEB_MODE": "demo"}
+    assert web.BINDS == ("127.0.0.1", "0.0.0.0")
+    assert web.settings(env if value is None else {**env, "DALE_WEB_BIND": value}).host == host
+
+
+@pytest.mark.parametrize("value", ["::", "0.0.0.0 ", "localhost", "192.0.2.1", "::1", "s3cr3t"])
+def test_demo_mode_refuses_any_other_bind(value: str) -> None:
+    env = {**REQUIRED, "DALE_WEB_MODE": "demo", "DALE_WEB_BIND": value}
+    with pytest.raises(
+        web.SettingsError, match=r"^DALE_WEB_BIND must be 127\.0\.0\.1 or 0\.0\.0\.0$"
+    ):
+        web.settings(env)
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "0.0.0.0"])
+def test_the_server_config_takes_the_bind_and_keeps_its_pins(host: str) -> None:
+    config = web.server_config(app_for(None), 8000, host)
+    assert (config.host, config.workers, config.proxy_headers) == (host, 1, False)
+    assert config.server_header is False
 
 
 def test_no_timeout_is_changed_from_uvicorn_defaults() -> None:
@@ -379,8 +419,24 @@ def served(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, ...]]:
             {"ANTHROPIC_BASE_URL": "https://proxy.example.com"},
             "ANTHROPIC_BASE_URL must point at this machine in demo mode$",
         ),
+        ({"DALE_WEB_BIND": "::"}, r"DALE_WEB_BIND must be 127\.0\.0\.1 or 0\.0\.0\.0$"),
+        (
+            {"DALE_DEMO_CLIENT_IP_HEADER": "X-Forwarded-For"},
+            "DALE_DEMO_CLIENT_IP_HEADER must be CF-Connecting-IP or True-Client-IP$",
+        ),
     ],
-    ids=["contact", "cap", "drain", "page", "default page", "company", "retention", "model url"],
+    ids=[
+        "contact",
+        "cap",
+        "drain",
+        "page",
+        "default page",
+        "company",
+        "retention",
+        "model url",
+        "bind",
+        "ip header",
+    ],
 )
 def test_demo_mode_exits_2_before_it_builds_anything(
     monkeypatch: pytest.MonkeyPatch,
@@ -453,17 +509,35 @@ def test_demo_mode_serves_a_demo_registry_with_the_notice_and_the_secret(
     assert web.main([], erp=lambda engine: cast(ErpFacade, FakeErp())) == 0
     [scheduler] = ticks  # started on the served registry, stopped when the server returned
     assert scheduler.drain is built[0][0] and not scheduler.alive()
-    [(found, demo, key, sink, contact)] = built
-    assert isinstance(found, DemoRegistry) and (demo, key) == (NOTICE, b"k" * 32)
+    [(found, demo, key, sink, contact, header)] = built
+    assert isinstance(found, DemoRegistry) and (demo, key, header) == (NOTICE, b"k" * 32, None)
     assert contact == DEMO["DALE_DEMO_PRIVACY_CONTACT"]  # DD41: from the settings only
     assert isinstance(sink, web_demo.Transcripts) and sink.failures == 0  # O9, log D103
     [config] = FakeServer.started  # the request log line is outermost (design §12, log D105)
     assert isinstance(config.app, RequestLog) and config.app._cost is web_demo.cost_of
+    assert config.host == "127.0.0.1"  # the default bind (log D199)
     [kwargs] = asked  # production counts with the daily SQL counters (log D100)
     assert "counters" not in kwargs and kwargs["alive"] == scheduler.alive  # step 6 reads it
     assert inspect.signature(real).parameters["counters"].default is None
     [(engine, settings, _)] = stores
     assert isinstance(engine, sa.Engine) and settings.session_secret == b"k" * 32
+
+
+def test_demo_mode_serves_on_its_bind_and_counts_by_its_client_ip_header(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:  # log D199, D204: behind Render's proxy
+    demo_env(
+        monkeypatch,
+        tmp_path,
+        DALE_WEB_BIND="0.0.0.0",
+        DALE_DEMO_CLIENT_IP_HEADER="cf-CONNECTING-ip",
+    )
+    monkeypatch.setattr(reset.Scheduler, "tick", lambda found: None)  # no SQL
+    built = served(monkeypatch)
+    assert web.main([], erp=lambda engine: cast(ErpFacade, FakeErp())) == 0
+    [config] = FakeServer.started
+    assert (config.host, config.workers, config.proxy_headers) == ("0.0.0.0", 1, False)
+    assert built[0][5] == "cf-connecting-ip"
 
 
 def test_a_demo_scheduler_that_does_not_start_stops_the_host(

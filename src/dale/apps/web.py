@@ -1,9 +1,10 @@
 """Composition root of the web host (design §4.2, D12, D17): `DALE_WEB_COMPANY=el-hornero
-python -m dale.apps.web`. It serves the API and the built page on `127.0.0.1` only, with one
-uvicorn worker, because conversation state lives in memory. No flag or variable changes the
-bind address, and no request timeout is configured (B6, B61): a sync turn cannot be cancelled,
-so the brain bounds it instead, at its deadline plus one tool round of statements under the
-statement timeout plus the 30 s verifier (ADR 0011).
+python -m dale.apps.web`. It serves the API and the built page on `127.0.0.1`, with one uvicorn
+worker, because conversation state lives in memory. Only demo mode's `DALE_WEB_BIND` changes the
+bind address, to `0.0.0.0` behind Render's proxy (log D199); local mode refuses the variable
+(exit 2), and no flag or other variable changes it. No request timeout is configured (B6, B61):
+a sync turn cannot be cancelled, so the brain bounds it instead, at its deadline plus one tool
+round of statements under the statement timeout plus the 30 s verifier (ADR 0011).
 
 Settings come from the environment: `DALE_WEB_PORT` (default 8000), `DALE_WEB_COMPANY`,
 `DALE_WEB_CUSTOMER` (the fixed seeded customer, default `C-001`), `DALE_APP_DATABASE_URL`, and
@@ -83,6 +84,7 @@ from dale.shared.money import Money
 from dale.shared.shown_events import ShownEvent, ShownLine
 
 HOST: Final = "127.0.0.1"
+BIND_VARIABLE, BINDS = "DALE_WEB_BIND", (HOST, "0.0.0.0")  # log D199: demo mode only
 CHANNEL: Final = "web"
 PORT_VARIABLE, DEFAULT_PORT, MAX_PORT = "DALE_WEB_PORT", 8000, 65535
 COMPANY_VARIABLE, URL_VARIABLE = "DALE_WEB_COMPANY", "DALE_APP_DATABASE_URL"
@@ -121,6 +123,7 @@ class WebSettings:
     turn_seconds: float = DEFAULT_TURN_SECONDS
     mode: str = "local"
     page: Path = PAGE
+    host: str = HOST
 
 
 def settings(env: Mapping[str, str]) -> WebSettings:
@@ -128,6 +131,10 @@ def settings(env: Mapping[str, str]) -> WebSettings:
         raise SettingsError(f"{', '.join(missing)} must be set")
     if (mode := env.get(MODE_VARIABLE) or MODES[0]) not in MODES:
         raise SettingsError(f"{MODE_VARIABLE} must be {' or '.join(MODES)}")
+    if mode == "local" and BIND_VARIABLE in env:
+        raise SettingsError(f"{BIND_VARIABLE} must not be set in local mode")
+    if (host := env.get(BIND_VARIABLE) or HOST) not in BINDS:
+        raise SettingsError(f"{BIND_VARIABLE} must be {' or '.join(BINDS)}")
     page = Path(env[PAGE_VARIABLE]) if env.get(PAGE_VARIABLE) else PAGE
     if env.get(PAGE_VARIABLE) and not page.is_dir():  # unset: v0.2, no page if none is built
         raise SettingsError(f"{PAGE_VARIABLE} must name a directory")
@@ -141,7 +148,8 @@ def settings(env: Mapping[str, str]) -> WebSettings:
         seconds = turn_deadline(env)
     except TurnDeadlineError as error:
         raise SettingsError(str(error)) from error
-    return WebSettings(port, env[COMPANY_VARIABLE], customer, *urls, allow, seconds, mode, page)
+    found = (port, env[COMPANY_VARIABLE], customer, *urls, allow, seconds, mode, page, host)
+    return WebSettings(*found)
 
 
 def demo_config(env: Mapping[str, str], config: WebSettings) -> DemoSettings:
@@ -280,16 +288,16 @@ def database_ready(engine: sa.Engine) -> Ready:
     return ready
 
 
-def server_config(app: ASGIApp, port: int) -> uvicorn.Config:
-    """Loopback, one worker, no proxy headers; every timeout left at uvicorn's default, none of
-    which bounds a request (D17)."""
+def server_config(app: ASGIApp, port: int, host: str = HOST) -> uvicorn.Config:
+    """Loopback unless demo mode set the bind, one worker, no proxy headers; every timeout left
+    at uvicorn's default, none of which bounds a request (D17)."""
     return uvicorn.Config(
-        app, host=HOST, port=port, workers=1, proxy_headers=False, server_header=False
+        app, host=host, port=port, workers=1, proxy_headers=False, server_header=False
     )
 
 
 def main(argv: Sequence[str] | None = None, erp: Callable[[sa.Engine], ErpFacade] = sql_erp) -> int:
-    argparse.ArgumentParser(prog="dale-web", description=f"Serves Dale on {HOST}.").parse_args(argv)
+    argparse.ArgumentParser(prog="dale-web", description="Serves Dale.").parse_args(argv)
     try:
         config = settings(os.environ)
         demo = demo_config(os.environ, config) if config.mode == "demo" else None
@@ -303,7 +311,7 @@ def main(argv: Sequence[str] | None = None, erp: Callable[[sa.Engine], ErpFacade
     ticks: Scheduler | None = None
     try:
         app, ticks = served_app(engine, erp(engine), config, demo)
-        uvicorn.Server(server_config(app, config.port)).run()
+        uvicorn.Server(server_config(app, config.port, config.host)).run()
     except StartupError as error:
         print(error.message, file=sys.stderr)
         return error.exit_code
@@ -350,6 +358,7 @@ def served_app(
         demo.session_secret,
         sink,
         demo.privacy_contact,
+        demo.client_ip_header,
     )
     try:
         ticks.start(found)

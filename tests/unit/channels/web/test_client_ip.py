@@ -1,6 +1,7 @@
-"""The client IP of a demo request (W8 S8.5-S8.7, S8.9, S8.10; O3 S3.6; DD36, ADR 0010): only the
-value the loopback proxy appended is trusted, a demo request with none is rejected before any
-handler, and local mode never reads the header."""
+"""The client IP of a demo request (W8 S8.5-S8.7, S8.9-S8.14; O3 S3.6; DD36, ADR 0010, log D204):
+only the value the loopback proxy appended is trusted, or, with a client IP header configured,
+that header's one value alone; a demo request with none is rejected before any handler, and
+local mode never reads a header."""
 
 import logging
 from collections.abc import Iterator
@@ -12,7 +13,7 @@ from starlette.testclient import TestClient
 from starlette.types import Receive, Scope, Send
 
 from dale.channels.web.app import create_app
-from dale.channels.web.client import STATE_KEY, client_ip
+from dale.channels.web.client import STATE_KEY, client_ip, header_ip
 from dale.channels.web.conversations import InMemoryRegistry
 from dale.channels.web.demo import NOTICE
 from dale.channels.web.errors import WebErrorCode
@@ -235,3 +236,113 @@ def test_no_log_line_holds_a_clear_ip(
     lines = [f"{r.getMessage()} {r.exc_text or ''} {r.__dict__}" for r in caplog.records]
     assert lines and not [line for line in lines if any(ip in line for ip in (SENT, APPENDED))]
     assert not [line for line in lines if REMOTE in line]
+
+
+HEADER = "cf-connecting-ip"  # as the demo settings hand it over, lowercase
+
+
+@pytest.mark.parametrize(
+    ("values", "found"),
+    [
+        ([APPENDED], APPENDED),
+        ([" 2001:DB8:0::7 "], "2001:db8::7"),
+        ([f"::ffff:{APPENDED}"], APPENDED),
+    ],
+)
+def test_one_header_value_that_parses_whole_is_the_ip(values: list[str], found: str) -> None:
+    """S8.11: the value Render's edge set, in canonical form."""
+    assert header_ip(values) == found
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        [],
+        [""],
+        [APPENDED, APPENDED],
+        [APPENDED, SENT],
+        [CHAIN],
+        [f"{APPENDED},"],
+        [f"{APPENDED}:443"],
+        ["[2001:db8::7]"],
+        ["fe80::7%eth0"],
+        ["unknown"],
+    ],
+    ids=[
+        "none",
+        "empty",
+        "twice",
+        "two",
+        "list",
+        "trailing",
+        "port",
+        "brackets",
+        "zone",
+        "garbage",
+    ],
+)
+def test_anything_but_one_whole_address_gives_none(values: list[str]) -> None:
+    """S8.12, S8.13: a repeated field, a list or a port is never split or trimmed into one."""
+    assert header_ip(values) is None
+
+
+def by_header(app: Seen, peer: str, header: str = HEADER) -> TestClient:
+    guard = RequestGuard(app, AllowList.loopback(PORT), demo=True, ip_header=header)
+    return TestClient(guard, base_url=LOOPBACK, client=(peer, 50000))
+
+
+@pytest.mark.parametrize("peer", ["127.0.0.1", REMOTE])
+def test_with_a_header_configured_only_that_header_is_the_ip(app: Seen, peer: str) -> None:
+    """S8.11, S8.14: the peer and a forged `X-Forwarded-For` change nothing."""
+    headers = {**POST, "CF-Connecting-IP": APPENDED, "x-forwarded-for": SENT}
+    response = by_header(app, peer).post("/v1/x", headers=headers, content=b"{}")
+    assert response.status_code == 200 and app.ips == [APPENDED]
+
+
+@pytest.mark.parametrize("peer", ["127.0.0.1", REMOTE])
+@pytest.mark.parametrize(
+    "sent",
+    [
+        [],
+        [("x-forwarded-for", CHAIN)],
+        [("true-client-ip", APPENDED)],
+        [(HEADER, APPENDED), (HEADER, APPENDED)],
+        [(HEADER, CHAIN)],
+        [(HEADER, f"{APPENDED}:443")],
+        [(HEADER, "")],
+    ],
+    ids=["absent", "forwarded only", "the other name", "twice", "list", "port", "empty"],
+)
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_with_a_header_configured_no_usable_value_is_rejected_before_any_handler(
+    app: Seen, peer: str, sent: list[tuple[str, str]], method: str
+) -> None:
+    """S8.12, S8.13: never the peer, never `X-Forwarded-For`."""
+    client = by_header(app, peer)
+    response = client.request(method, "/v1/x", headers=[*POST.items(), *sent], content=b"{}")
+    rejected(response, WebErrorCode.INVALID_REQUEST, 422)
+    assert app.ips == []
+
+
+def test_a_header_is_read_only_in_demo_mode() -> None:
+    """S8.15: local mode reads no client IP header, so it takes none."""
+    with pytest.raises(ValueError, match="demo mode"):
+        RequestGuard(Seen(), AllowList.loopback(PORT), ip_header=HEADER)
+    registry = InMemoryRegistry(FakeBackend)
+    with pytest.raises(ValueError, match="demo mode"):
+        create_app(
+            AllowList.loopback(PORT), lambda: True, None, registry, None, None, None, "", HEADER
+        )
+
+
+def test_create_app_hands_the_header_to_the_guard() -> None:
+    registry = InMemoryRegistry(FakeBackend)
+    modes = (NOTICE, b"k" * 32, None, "privacidad@example.com", HEADER)
+    host = create_app(AllowList.loopback(PORT), lambda: True, None, registry, *modes)
+    client = TestClient(host, base_url=LOOPBACK, client=("127.0.0.1", 50000))
+    rejected(
+        client.get("/v1/contract", headers={"x-forwarded-for": CHAIN}),
+        WebErrorCode.INVALID_REQUEST,
+        422,
+    )
+    assert client.get("/v1/contract", headers={HEADER: APPENDED}).status_code == 200

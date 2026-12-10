@@ -1,6 +1,8 @@
 """Demo settings (O1, log D9, D23): read only in demo mode, from `DALE_DEMO_*` variables. A
 missing or invalid value stops the host (exit 2); a message names the variable, never a value.
-The secret stays out of `repr`."""
+The secret stays out of `repr`. `DALE_DEMO_CLIENT_IP_HEADER` names the one header that holds the
+client IP behind Render (log D204), lowercase; unset, the DD36 rule holds, and an empty value is
+refused like any other name (log D214)."""
 
 import re
 from collections.abc import Mapping
@@ -15,6 +17,7 @@ from dale.apps.env import finite_number, text, whole_number
 P = "DALE_DEMO_"
 SECRET, TEMPLATE, CONTACT = f"{P}SESSION_SECRET", f"{P}TEMPLATE_CUSTOMER", f"{P}PRIVACY_CONTACT"
 CAP, RESET_AT, DRAIN = f"{P}DAILY_CAP_USD", f"{P}RESET_AT", f"{P}DRAIN_SECONDS"
+IP_HEADER, IP_HEADERS = f"{P}CLIENT_IP_HEADER", ("CF-Connecting-IP", "True-Client-IP")  # D204
 MAX_COUNT, MAX_RETENTION, MAX_CAP = 10_000, 365, Decimal("5.00")  # log D35
 COUNTS = {  # field: (variable, default, maximum), each a whole number from 1
     "concurrent_turns": (f"{P}CONCURRENT_TURNS", 4, MAX_COUNT),
@@ -59,6 +62,7 @@ class DemoSettings:
     conversation_lifetime_minutes: int
     retention_days: int
     transcript_events: int
+    client_ip_header: str | None = None
 
 
 def drain_floor(turn_seconds: float, press_wait: float) -> float:
@@ -84,8 +88,23 @@ def parse(env: Mapping[str, str], *, turn_seconds: float, press_wait: float) -> 
         formula += f" + {DRAIN_MARGIN:g} s"
         raise DemoSettingsError(f"{DRAIN} must be above {formula}")
     return DemoSettings(
-        secret.encode(), template, contact, daily_cap(env), _reset_at(env), drain, **counts
+        secret.encode(),
+        template,
+        contact,
+        daily_cap(env),
+        _reset_at(env),
+        drain,
+        **counts,
+        client_ip_header=_ip_header(env),
     )
+
+
+def _ip_header(env: Mapping[str, str]) -> str | None:
+    if (raw := env.get(IP_HEADER)) is None:
+        return None
+    if raw.lower() not in (name.lower() for name in IP_HEADERS):
+        raise DemoSettingsError(f"{IP_HEADER} must be {' or '.join(IP_HEADERS)}")
+    return raw.lower()
 
 
 def _count(env: Mapping[str, str], variable: str, default: int, maximum: int) -> int:

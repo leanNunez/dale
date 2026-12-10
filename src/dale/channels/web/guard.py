@@ -14,11 +14,13 @@ Checks, in this order, each rejecting with the one error envelope:
 
 In demo mode (design §4 step 2, DD36), after the header checks and before the body is read, the
 request needs a client IP (`client.py`), else `invalid_request`; the guard hands it to the
-application in the scope's state. Local mode never reads `X-Forwarded-For`, and no forwarded
+application in the scope's state. With a client IP header configured (log D204), only that
+header is read, never the peer or `X-Forwarded-For`. Local mode reads neither, and no forwarded
 header ever changes the `Host` or `Origin` decision (W8).
 
 Every response the guard or the application sends, a rejection included, carries the CSP,
-`nosniff` and `no-referrer` headers; API paths also carry `Cache-Control: no-store`. A request
+`nosniff` and `no-referrer` headers, and HSTS in demo mode; API paths also carry
+`Cache-Control: no-store`. A request
 that is not valid HTTP never reaches the guard: uvicorn (h11) answers it with its own plain-text
 400. Rejections never echo the request.
 """
@@ -32,7 +34,7 @@ from typing import Final, Self
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from dale.channels.web.client import STATE_KEY, client_ip
+from dale.channels.web.client import STATE_KEY, client_ip, header_ip
 from dale.channels.web.errors import WebErrorCode
 from dale.channels.web.responses import reject, secured
 
@@ -61,9 +63,19 @@ class AllowList:
 
 class RequestGuard:
     def __init__(
-        self, app: ASGIApp, allow: AllowList, max_body: int = MAX_BODY, *, demo: bool = False
+        self,
+        app: ASGIApp,
+        allow: AllowList,
+        max_body: int = MAX_BODY,
+        *,
+        demo: bool = False,
+        ip_header: str | None = None,
     ) -> None:
+        """`ip_header` is the one header that holds the client IP (log D204), demo mode only."""
+        if ip_header is not None and not demo:
+            raise ValueError("a client IP header is read in demo mode only")
         self.app, self.allow, self.max_body, self.demo = app, allow, max_body, demo
+        self.ip_header = ip_header
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -73,12 +85,11 @@ class RequestGuard:
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close", "code": 1008})
             return
-        guarded = secured(scope, send)
+        guarded = secured(scope, send, demo=self.demo)
         headers = Headers(scope=scope)
         rejected = self._check(scope["method"], headers)
         if rejected is None and self.demo:
-            client = scope.get("client")
-            ip = client_ip(client[0] if client else None, headers.getlist("x-forwarded-for"))
+            ip = self._client_ip(scope, headers)
             if ip is None:
                 rejected = WebErrorCode.INVALID_REQUEST
             else:  # a new state dict: the server's copy is left as it was
@@ -89,6 +100,12 @@ class RequestGuard:
             await reject(body, guarded)
         elif body is not None:  # None: the client left while sending
             await self.app(scope, _replay(body, receive), guarded)
+
+    def _client_ip(self, scope: Scope, headers: Headers) -> str | None:
+        if self.ip_header is not None:  # the peer and `X-Forwarded-For` are never read
+            return header_ip(headers.getlist(self.ip_header))
+        client = scope.get("client")
+        return client_ip(client[0] if client else None, headers.getlist("x-forwarded-for"))
 
     def _check(self, method: str, headers: Headers) -> WebErrorCode | None:
         hosts = headers.getlist("host")

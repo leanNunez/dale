@@ -1,4 +1,4 @@
-"""The client IP of a demo request (W8, DD36, ADR 0010; log D68-D71).
+"""The client IP of a demo request (W8, DD36, ADR 0010; log D68-D71, D204).
 
 In demo mode the host sits behind Caddy on the same machine, so the peer is the proxy and the
 visitor's address is in `X-Forwarded-For`. Caddy ignores the incoming header and sets one field
@@ -10,6 +10,11 @@ brackets or zone. The result is in canonical form, an IPv4-mapped address as IPv
 has one spelling; the limits key an IPv6 address by its /64 (log D70). The guard puts
 it in the request scope's state under `STATE_KEY`, and nothing else reads it; it is never logged
 or stored in clear.
+
+Behind Render (log D204) the peer is Render's proxy and `X-Forwarded-For` is the caller's, so the
+host may be told to read one client IP header instead (`header_ip`): Cloudflare, in front of
+Render, sets it and overwrites a caller's value. Then that header alone decides: one field whose
+whole value is one address, as above; the peer and `X-Forwarded-For` are never read.
 """
 
 import ipaddress
@@ -26,6 +31,12 @@ def client_ip(peer: str | None, forwarded: list[str]) -> str | None:
     if found not in PROXY:
         return found
     return _address(forwarded[-1].rpartition(",")[2]) if forwarded else None
+
+
+def header_ip(values: list[str]) -> str | None:
+    """The address limits count in header mode, or None: `values` is every field of the
+    configured header, and only one field holding one whole address is usable."""
+    return _address(values[0]) if len(values) == 1 else None
 
 
 def _address(text: str | None) -> str | None:

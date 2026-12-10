@@ -149,3 +149,40 @@ def test_no_error_message_shows_a_value() -> None:
         with pytest.raises(DemoSettingsError) as error:
             demo(env)
         assert "s3cr3t" not in str(error.value)
+
+
+def test_the_client_ip_header_is_unset_by_default() -> None:
+    """Unset: the DD36 rule counts the address (log D204)."""
+    assert demo(REQUIRED).client_ip_header is None
+
+
+@pytest.mark.parametrize(
+    ("raw", "header"),
+    [
+        ("CF-Connecting-IP", "cf-connecting-ip"),
+        ("cf-connecting-ip", "cf-connecting-ip"),
+        ("True-Client-IP", "true-client-ip"),
+        ("TRUE-CLIENT-IP", "true-client-ip"),
+    ],
+)
+def test_the_client_ip_header_is_one_of_two_names_in_any_case(raw: str, header: str) -> None:
+    assert demo({**REQUIRED, s.IP_HEADER: raw}).client_ip_header == header
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",  # log D214: never a silent fallback to the peer, which on Render is the proxy
+        "X-Forwarded-For",
+        "X-Real-IP",
+        "Forwarded",
+        " CF-Connecting-IP",
+        "CF-Connecting-IP,True-Client-IP",
+        "cf_connecting_ip",
+        "s3cr3t",
+    ],
+)
+def test_any_other_client_ip_header_is_an_error(raw: str) -> None:
+    error = f"{s.IP_HEADER} must be CF-Connecting-IP or True-Client-IP"
+    refused({**REQUIRED, s.IP_HEADER: raw}, error)
+    assert s.IP_HEADER == "DALE_DEMO_CLIENT_IP_HEADER"
